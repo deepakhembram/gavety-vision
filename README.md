@@ -71,6 +71,54 @@ Expected: `Connection successful`, `device saved`, and after ~15 s `Gavety Visio
    Pull requests only build and test (no push).
    Make the GHCR package public (Package settings) if the Pi should pull without logging in.
 
+## Public API (outside apps: snapshots and live video, with API keys)
+
+Lets another app on your network (and later the internet) read camera snapshots and live video. It is a
+separate door from the control API: its own ports, **off by default**, read-only, and every caller needs a key.
+
+**Turn it on** (control API; on the Pi use `127.0.0.1:5160`, on standalone Docker run these through
+`docker exec gavety_vision_core wget -qO- --header "Authorization: Bearer $TOKEN" ...`):
+
+```
+# open the HTTP door (port 5180) and the HTTPS door (5181, self-signed certificate); add your box's LAN address
+POST /v1/public/settings  {"http_enabled":true,"https_enabled":true,"https_names":["192.168.1.50","gavety.local"]}
+
+# make a key for one app, limited to one camera; the secret appears in this reply ONCE
+POST /v1/public/keys      {"name":"Factory dashboard","cameras":["<camera id>"],"max_viewers":2,"expires_in_days":90}
+```
+Camera ids come from `GET /v1/public/settings` (`cameras`). A key can have `all_cameras`, `can_snapshot`, `can_live`,
+`from` (`"lan"` default, or `"any"` to also allow the internet), `max_viewers`, `expires_in_days`.
+
+**What the outside app calls** (header `Authorization: Bearer gvk_...`):
+
+| Call | Result |
+|---|---|
+| `GET /public/v1/cameras` | cameras this key may see (id + name only, never the camera address or login) |
+| `GET /public/v1/cameras/{id}/snapshot.jpg?h=720` | newest frame |
+| `POST /public/v1/cameras/{id}/stream-token` | `{"url":"/public/v1/stream/mjpeg?token=...","expires_in":30}` |
+| `GET <that url>[&fps=5&h=720]` | live MJPEG. The link has no key in it, works **once**, for 30 s |
+
+Why the extra step: video players and `<img>` tags cannot send headers, so the app (which holds the key on its
+own server) asks for a short single-use link and gives that to the player.
+
+**Limits** (`limits` in settings; keys can have their own `max_viewers`): `max_viewers_per_key` (2),
+`max_viewers_per_camera` (5), `max_viewers_total` (10), `max_session_minutes` (60), `idle_timeout_seconds` (15),
+`snapshot_rate_per_min` (60), `mjpeg_max_fps` (5), `when_full`: `"reject"` (HTTP 429) or `"drop_oldest"`.
+
+**Watch and control** (control API): `GET /v1/public/sessions` (who is watching which camera now),
+`POST /v1/public/sessions/{id}/kick`, `GET /v1/public/audit?key=&camera=&limit=`, `POST /v1/public/keys/{id}` (change),
+`DELETE /v1/public/keys/{id}` (revoke and end its streams; `?purge=1` removes a revoked key from the list).
+
+**Security rules built in:** only a hash of each key is stored; a key sees only its cameras (a camera it may not
+see looks the same as one that does not exist); callers outside the LAN need `internet_enabled`, a key with
+`from:"any"`, and HTTPS (`X-Forwarded-For` is ignored); 10 wrong keys from one address locks it out for 5 minutes;
+every use, denial, start and end of a stream goes to an audit log (`vision_public_audit.jsonl`); revoking or
+narrowing a key ends its open streams; the HTTPS certificate fingerprint is in the settings reply so an app can pin it.
+
+**Not in this step yet:** the internet door behind a reverse proxy / Gavety remote path, the keys + monitor page in
+the Vision UI, recordings and events, webhooks, WebRTC and RTSP. MJPEG frames come from the same frame source the
+Vision page uses for live snapshots, so their resolution and rate follow the camera's detect stream.
+
 ## Rollback
 Restore `vision_manager.go.bak`, rebuild the agent, `docker rm -f gavety_vision_core`. State files are
 untouched by the Docker edition, so the old binary continues with the same cameras.

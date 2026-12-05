@@ -36,6 +36,7 @@ func main() {
 
 	StartVisionStorageEnforcement()
 	StartVisionAI()
+	startPublicAPI() // opens the public API doors only if the owner turned them on
 
 	// Optional standalone web UI (any PC with Docker). Off unless GAVETY_UI_ADDR is set.
 	var uiSrv *http.Server
@@ -63,6 +64,7 @@ func main() {
 		if uiSrv != nil {
 			uiSrv.Shutdown(sctx)
 		}
+		pubL.stop()
 		bgWG.Wait()
 	}()
 

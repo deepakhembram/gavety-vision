@@ -70,6 +70,7 @@ func newMux(token string) http.Handler {
 	mux.HandleFunc("GET /v1/ai/events", a(apiAIEvents))
 	mux.HandleFunc("GET /v1/ai/status", a(apiAIStatus))
 	mux.HandleFunc("GET /v1/ai/snapshot/{file}", a(apiAISnapshot))
+	registerPublicAdmin(mux, a)
 	return mux
 }
 

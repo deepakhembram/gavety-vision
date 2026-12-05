@@ -12,7 +12,12 @@ services:
     image: ${CORE_IMAGE:-deepakdipu/gavety-vision-core:latest}
     container_name: gavety_vision_core
     restart: unless-stopped
-    ports: ["${UI_BIND:-127.0.0.1}:${UI_PORT:-5170}:5170"]   # default: this PC only
+    ports:
+      - "${UI_BIND:-127.0.0.1}:${UI_PORT:-5170}:5170"          # default: this PC only
+      # Public API for outside apps (off until you turn it on with an API key setup, see README "Public API").
+      # Ports match the core's default http_port/https_port. Use PUBLIC_BIND=0.0.0.0 for the LAN.
+      - "${PUBLIC_BIND:-127.0.0.1}:5180:5180"
+      - "${PUBLIC_BIND:-127.0.0.1}:5181:5181"
     extra_hosts: ["host.docker.internal:host-gateway"]   # Linux needs this; Docker Desktop has it built in
     environment:
       GAVETY_CORE_TOKEN: ${GAVETY_CORE_TOKEN:-change-me-internal-token-0123456789}   # internal only, API is not published
