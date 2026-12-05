@@ -76,8 +76,17 @@ Expected: `Connection successful`, `device saved`, and after ~15 s `Gavety Visio
 Lets another app on your network (and later the internet) read camera snapshots and live video. It is a
 separate door from the control API: its own ports, **off by default**, read-only, and every caller needs a key.
 
-**Turn it on** (control API; on the Pi use `127.0.0.1:5160`, on standalone Docker run these through
-`docker exec gavety_vision_core wget -qO- --header "Authorization: Bearer $TOKEN" ...`):
+**Turn it on.** The control API is only reachable inside the container, so use the built-in `ctl` command
+(it reads the token from the container's own environment; `-` means "body comes from standard input", which avoids
+PowerShell/cmd quoting problems). On the Pi you can also use plain `curl` against `127.0.0.1:5160`.
+```
+# PowerShell (Windows)
+docker exec gavety_vision_core gavety-vision-core ctl GET /v1/public/settings
+'{"http_enabled":true,"https_enabled":true}' | docker exec -i gavety_vision_core gavety-vision-core ctl POST /v1/public/settings -
+# bash
+echo '{"http_enabled":true}' | docker exec -i gavety_vision_core gavety-vision-core ctl POST /v1/public/settings -
+```
+The calls below are written as `METHOD /path  {body}`; give the same pieces to `ctl`.
 
 ```
 # open the HTTP door (port 5180) and the HTTPS door (5181, self-signed certificate); add your box's LAN address

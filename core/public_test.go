@@ -692,3 +692,37 @@ func TestPublicSettingsPartialUpdateKeepsTheRest(t *testing.T) {
 		t.Fatalf("limits: %v", s["limits"])
 	}
 }
+
+func TestCtlClient(t *testing.T) {
+	e := setupPublic(t)
+	addr := strings.TrimPrefix(e.admin.URL, "http://")
+	run := func(stdin string, args ...string) (int, string, string) {
+		var out, errb strings.Builder
+		code := runCtl(args, strings.NewReader(stdin), &out, &errb, addr, testToken)
+		return code, out.String(), errb.String()
+	}
+	if c, out, _ := run("", "GET", "/v1/public/settings"); c != 0 || !strings.Contains(out, `"http_enabled": false`) {
+		t.Fatalf("GET: %d %s", c, out)
+	}
+	// body from stdin (no shell quoting involved)
+	if c, out, _ := run(`{"name":"via ctl","all_cameras":true}`, "post", "/v1/public/keys", "-"); c != 0 || !strings.Contains(out, "gvk_") {
+		t.Fatalf("POST stdin: %d %s", c, out)
+	}
+	// body as an argument
+	if c, out, _ := run("", "POST", "/v1/public/keys", `{"name":"arg","all_cameras":true}`); c != 0 || !strings.Contains(out, "gvk_") {
+		t.Fatalf("POST arg: %d %s", c, out)
+	}
+	if c, _, _ := run("", "GET", "/v1/nothing-here"); c != 1 {
+		t.Fatalf("404 must exit 1, got %d", c)
+	}
+	if c, _, _ := run("", "GET"); c != 2 {
+		t.Fatalf("usage must exit 2, got %d", c)
+	}
+	var out, errb strings.Builder
+	if c := runCtl([]string{"GET", "/healthz"}, nil, &out, &errb, addr, ""); c != 2 || !strings.Contains(errb.String(), "TOKEN") {
+		t.Fatalf("no token: %d %s", c, errb.String())
+	}
+	if c := runCtl([]string{"GET", "/v1/devices"}, nil, &out, &errb, addr, "wrong-token-0123456789"); c != 1 {
+		t.Fatalf("wrong token must fail: %d", c)
+	}
+}

@@ -20,6 +20,9 @@ func env(key, def string) string {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "ctl" { // command-line client for the control API (see ctl.go)
+		os.Exit(runCtl(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, env("GAVETY_CORE_ADDR", "127.0.0.1:5160"), os.Getenv("GAVETY_CORE_TOKEN")))
+	}
 	token := os.Getenv("GAVETY_CORE_TOKEN")
 	if len(token) < 16 {
 		log.Fatal("GAVETY_CORE_TOKEN must be set (at least 16 characters). The agent generates and passes it.")
