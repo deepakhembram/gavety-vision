@@ -34,7 +34,8 @@ import (
 const (
 	streamTokenTTL = 30 * time.Second
 	failWindow     = 5 * time.Minute
-	failMax        = 10
+	failMax        = 10 // wrong keys per address in failWindow before lock-out (LAN)
+	failMaxNet     = 5  // the same, for callers from the internet
 	frameCacheTTL  = 150 * time.Millisecond
 	auditMaxBytes  = 5 << 20
 )
@@ -108,15 +109,10 @@ func isLANAddr(ip string) bool {
 	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast()
 }
 
-func originOf(r *http.Request) string {
-	if isLANAddr(clientIP(r)) {
-		return "lan"
-	}
-	return "internet"
-}
+func originOf(r *http.Request) string { return ciOf(r).Origin }
 
 func protoOf(r *http.Request) string {
-	if r.TLS != nil {
+	if ciOf(r).HTTPS {
 		return "https"
 	}
 	return "http"
@@ -168,7 +164,7 @@ func (p *publicServer) audit(rec auditRec) {
 }
 
 func (p *publicServer) auditKey(event string, k PublicKey, cam string, r *http.Request, detail string) {
-	p.audit(auditRec{Event: event, KeyID: k.ID, KeyName: k.Name, Camera: cam, IP: clientIP(r),
+	p.audit(auditRec{Event: event, KeyID: k.ID, KeyName: k.Name, Camera: cam, IP: ciOf(r).IP,
 		From: originOf(r), Proto: protoOf(r), Detail: detail})
 }
 
@@ -209,7 +205,7 @@ func readPublicAudit(limit int, keyID, camera string) []auditRec {
 // ─── lock-out after repeated wrong keys ───
 
 // lockedOut reports whether this address has too many recent failures.
-func (p *publicServer) lockedOut(ip string) bool {
+func (p *publicServer) lockedOut(ip, origin string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
@@ -223,6 +219,9 @@ func (p *publicServer) lockedOut(ip string) bool {
 		delete(p.fails, ip)
 	} else {
 		p.fails[ip] = recent
+	}
+	if origin == "internet" {
+		return len(recent) >= failMaxNet
 	}
 	return len(recent) >= failMax
 }
@@ -241,8 +240,8 @@ func (p *publicServer) noteFail(ip string) {
 // authenticate checks the bearer key, where the caller is, and (if given) the permission.
 // On failure it has already written the reply and returns ok=false.
 func (p *publicServer) authenticate(w http.ResponseWriter, r *http.Request, perm string) (PublicKey, bool) {
-	ip := clientIP(r)
-	if p.lockedOut(ip) {
+	ip := ciOf(r).IP
+	if p.lockedOut(ip, originOf(r)) {
 		p.audit(auditRec{Event: "locked_out", IP: ip, From: originOf(r), Proto: protoOf(r)})
 		w.Header().Set("Retry-After", "300")
 		jsonErr(w, http.StatusTooManyRequests, "too many failed attempts; try again later", nil)
@@ -262,6 +261,14 @@ func (p *publicServer) authenticate(w http.ResponseWriter, r *http.Request, perm
 	}
 	if !p.originAllowed(w, r, k) {
 		return PublicKey{}, false
+	}
+	if len(k.AllowedIPs) > 0 { // the key only works from these addresses (the calling app's server)
+		nets, _ := parseNets(k.AllowedIPs)
+		if !inNets(ciOf(r).IP, nets) {
+			p.auditKey("denied", k, "", r, "address not in this key's allow-list")
+			jsonErr(w, http.StatusForbidden, "this key cannot be used from here", nil)
+			return PublicKey{}, false
+		}
 	}
 	switch perm {
 	case "snapshot":
@@ -292,7 +299,7 @@ func (p *publicServer) originAllowed(w http.ResponseWriter, r *http.Request, k P
 		p.auditKey("denied", k, "", r, "internet access is off")
 	case k.From != "any":
 		p.auditKey("denied", k, "", r, "key is LAN only")
-	case r.TLS == nil:
+	case !ciOf(r).HTTPS:
 		p.auditKey("denied", k, "", r, "internet needs HTTPS")
 	default:
 		return true
@@ -487,18 +494,34 @@ type limitHit struct {
 func (l limitHit) String() string { return fmt.Sprintf("%s (max %d)", l.scope, l.max) }
 
 // fullScopeLocked returns which limit (if any) a new viewer would break. p.mu must be held.
-func (p *publicServer) fullScopeLocked(k PublicKey, cam string, lim PublicLimits) *limitHit {
+func (p *publicServer) fullScopeLocked(k PublicKey, cam string, s PublicSettings, internet bool) *limitHit {
+	lim := s.Limits
 	perKey := lim.MaxPerKey
 	if k.MaxViewers > 0 {
 		perKey = k.MaxViewers
 	}
-	var nKey, nCam int
-	for _, s := range p.sessions {
-		if s.KeyID == k.ID {
+	var nKey, nCam, nNet, nNetKey int
+	for _, ss := range p.sessions {
+		if ss.KeyID == k.ID {
 			nKey++
 		}
-		if s.Camera == cam {
+		if ss.Camera == cam {
 			nCam++
+		}
+		if ss.From == "internet" {
+			nNet++
+			if ss.KeyID == k.ID {
+				nNetKey++
+			}
+		}
+	}
+	if internet { // the internet is stricter: upload bandwidth is small and the callers are unknown
+		il := s.Internet
+		if nNetKey >= il.MaxPerKey {
+			return &limitHit{"internet_per_key", il.MaxPerKey}
+		}
+		if nNet >= il.MaxTotal {
+			return &limitHit{"internet_total", il.MaxTotal}
 		}
 	}
 	switch {
@@ -518,7 +541,9 @@ func (p *publicServer) oldestInScopeLocked(h limitHit, k PublicKey, cam string) 
 	for _, s := range p.sessions {
 		in := h.scope == "total" ||
 			(h.scope == "per_key" && s.KeyID == k.ID) ||
-			(h.scope == "per_camera" && s.Camera == cam)
+			(h.scope == "per_camera" && s.Camera == cam) ||
+			(h.scope == "internet_total" && s.From == "internet") ||
+			(h.scope == "internet_per_key" && s.From == "internet" && s.KeyID == k.ID)
 		if in && (oldest == nil || s.Started.Before(oldest.Started)) {
 			oldest = s
 		}
@@ -529,11 +554,13 @@ func (p *publicServer) oldestInScopeLocked(h limitHit, k PublicKey, cam string) 
 // admit registers a new viewer or says which limit stopped it. With when_full=drop_oldest it ends the
 // oldest viewer in the broken scope to make room.
 func (p *publicServer) admit(k PublicKey, cam string, r *http.Request, cancel context.CancelFunc) (*pubSession, *limitHit) {
-	lim := loadPublicSettings().Limits
+	st := loadPublicSettings()
+	lim := st.Limits
+	internet := originOf(r) == "internet"
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i := 0; i < 5; i++ {
-		h := p.fullScopeLocked(k, cam, lim)
+		h := p.fullScopeLocked(k, cam, st, internet)
 		if h == nil {
 			break
 		}
@@ -548,24 +575,24 @@ func (p *publicServer) admit(k PublicKey, cam string, r *http.Request, cancel co
 		old.cancel()
 		delete(p.sessions, old.ID)
 	}
-	if h := p.fullScopeLocked(k, cam, lim); h != nil {
+	if h := p.fullScopeLocked(k, cam, st, internet); h != nil {
 		return nil, h
 	}
-	s := &pubSession{ID: randHex(6), KeyID: k.ID, KeyName: k.Name, Camera: cam, IP: clientIP(r),
+	s := &pubSession{ID: randHex(6), KeyID: k.ID, KeyName: k.Name, Camera: cam, IP: ciOf(r).IP,
 		From: originOf(r), Proto: "mjpeg", Started: time.Now(), cancel: cancel}
 	p.sessions[s.ID] = s
 	return s, nil
 }
 
 // wouldBeFull is the check at token time: no registration, just "is there room right now".
-func (p *publicServer) wouldBeFull(k PublicKey, cam string) *limitHit {
-	lim := loadPublicSettings().Limits
-	if lim.WhenFull == "drop_oldest" {
+func (p *publicServer) wouldBeFull(k PublicKey, cam string, internet bool) *limitHit {
+	st := loadPublicSettings()
+	if st.Limits.WhenFull == "drop_oldest" {
 		return nil // a new viewer will push the oldest out
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.fullScopeLocked(k, cam, lim)
+	return p.fullScopeLocked(k, cam, st, internet)
 }
 
 func (p *publicServer) endSession(id string) {
@@ -614,7 +641,7 @@ func (p *publicServer) handleStreamToken(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if h := p.wouldBeFull(k, cam); h != nil {
+	if h := p.wouldBeFull(k, cam, originOf(r) == "internet"); h != nil {
 		p.auditKey("limit_reached", k, cam, r, h.String())
 		jsonErr(w, http.StatusTooManyRequests, "viewer limit reached", map[string]interface{}{"limit": h.scope})
 		return
@@ -660,8 +687,8 @@ func (p *publicServer) takeToken(tok string) (pubToken, bool) {
 // ─── MJPEG live ───
 
 func (p *publicServer) handleMJPEG(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if p.lockedOut(ip) {
+	ip := ciOf(r).IP
+	if p.lockedOut(ip, originOf(r)) {
 		jsonErr(w, http.StatusTooManyRequests, "too many failed attempts; try again later", nil)
 		return
 	}
@@ -682,13 +709,18 @@ func (p *publicServer) handleMJPEG(w http.ResponseWriter, r *http.Request) {
 	if !p.originAllowed(w, r, k) {
 		return
 	}
-	lim := loadPublicSettings().Limits
+	st := loadPublicSettings()
+	lim := st.Limits
 	fps := 5 // default; callers can ask for another rate with ?fps=, never above the limit
 	if v, _ := strconv.Atoi(r.URL.Query().Get("fps")); v > 0 {
 		fps = v
 	}
-	if fps > lim.MJPEGMaxFPS {
-		fps = lim.MJPEGMaxFPS
+	maxFPS := lim.MJPEGMaxFPS
+	if originOf(r) == "internet" && st.Internet.MaxFPS < maxFPS {
+		maxFPS = st.Internet.MaxFPS
+	}
+	if fps > maxFPS {
+		fps = maxFPS
 	}
 	height := heightParam(r)
 
@@ -770,7 +802,7 @@ func publicMux() http.Handler {
 	mux.HandleFunc("POST /public/v1/cameras/{id}/stream-token", p.handleStreamToken)
 	mux.HandleFunc("GET /public/v1/stream/mjpeg", p.handleMJPEG)
 	mux.HandleFunc("GET /public/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
-	return securityHeaders(mux)
+	return withClient(securityHeaders(mux))
 }
 
 func securityHeaders(next http.Handler) http.Handler {

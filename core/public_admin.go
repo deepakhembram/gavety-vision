@@ -34,8 +34,10 @@ func registerPublicAdmin(mux *http.ServeMux, a func(http.HandlerFunc) http.Handl
 func apiPublicGetSettings(w http.ResponseWriter, r *http.Request) {
 	st := pubL.status()
 	st["status"] = "ok"
-	st["settings"] = loadPublicSettings()
-	st["cert_sha256"] = certFingerprint()
+	cur := loadPublicSettings()
+	st["settings"] = cur
+	st["cert_sha256"] = certFingerprint(cur)
+	st["warnings"] = publicWarnings(cur)
 	st["cameras"] = allCameras()
 	writeJSON(w, st)
 }
@@ -58,10 +60,15 @@ func apiPublicSaveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pubL.apply(s)
+	if !s.InternetEnabled { // turning the internet off ends the streams that came from it
+		getPub().kickMatching("internet access turned off", func(ss *pubSession) bool { return ss.From == "internet" })
+	}
 	st := pubL.status()
 	st["status"] = "ok"
-	st["settings"] = loadPublicSettings()
-	st["cert_sha256"] = certFingerprint()
+	cur := loadPublicSettings()
+	st["settings"] = cur
+	st["cert_sha256"] = certFingerprint(cur)
+	st["warnings"] = publicWarnings(cur)
 	writeJSON(w, st)
 }
 

@@ -30,6 +30,7 @@ import (
 type pubDoor struct {
 	srv  *http.Server
 	port int
+	sig  string // what the door was started with; a change restarts it
 }
 
 type pubListeners struct {
@@ -130,14 +131,70 @@ func ensureCert(extra []string) (tls.Certificate, error) {
 	return tls.LoadX509KeyPair(certFile(), keyFile())
 }
 
-// certFingerprint is what an app can pin instead of trusting any certificate.
-func certFingerprint() string {
-	c, err := tls.LoadX509KeyPair(certFile(), keyFile())
+// certLoader serves the owner's own certificate files and reloads them when they change on disk
+// (Let's Encrypt renews about every 60 days), so no restart is needed.
+type certLoader struct {
+	certPath, keyPath string
+	mu                sync.Mutex
+	cert              *tls.Certificate
+	certMod, keyMod   time.Time
+}
+
+func (c *certLoader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cs, err1 := os.Stat(c.certPath)
+	ks, err2 := os.Stat(c.keyPath)
+	if c.cert != nil && err1 == nil && err2 == nil && cs.ModTime().Equal(c.certMod) && ks.ModTime().Equal(c.keyMod) {
+		return c.cert, nil
+	}
+	cert, err := tls.LoadX509KeyPair(c.certPath, c.keyPath)
+	if err != nil {
+		if c.cert != nil {
+			return c.cert, nil // a half-written renewal must not take the door down: keep serving the old one
+		}
+		return nil, err
+	}
+	c.cert = &cert
+	if err1 == nil && err2 == nil {
+		c.certMod, c.keyMod = cs.ModTime(), ks.ModTime()
+	}
+	return c.cert, nil
+}
+
+// certFingerprint is what an app can pin instead of trusting any certificate: the owner's own
+// certificate if one is configured, otherwise the self-signed one.
+func certFingerprint(s PublicSettings) string {
+	cp, kp := certFile(), keyFile()
+	if s.TLSCertFile != "" {
+		cp, kp = s.TLSCertFile, s.TLSKeyFile
+	}
+	c, err := tls.LoadX509KeyPair(cp, kp)
 	if err != nil || len(c.Certificate) == 0 {
 		return ""
 	}
 	h := sha256.Sum256(c.Certificate[0])
 	return hex.EncodeToString(h[:])
+}
+
+// publicWarnings: settings that are legal but probably not what the owner wants.
+func publicWarnings(s PublicSettings) []string {
+	var w []string
+	if s.InternetEnabled {
+		if !s.HTTPSEnabled && len(s.TrustedProxies) == 0 {
+			w = append(w, "Internet access is on, but nothing can serve it: turn on the HTTPS door, or put a reverse proxy in front and list it in trusted_proxies.")
+		}
+		if s.HTTPSEnabled && s.TLSCertFile == "" && len(s.TrustedProxies) == 0 {
+			w = append(w, "Internet callers will get a self-signed certificate. Apps must pin the fingerprint; for browsers use your own certificate (tls_cert_file) or a reverse proxy.")
+		}
+	}
+	nets, _ := parseNets(s.TrustedProxies)
+	for _, n := range nets {
+		if !isLANAddr(n.IP.String()) {
+			w = append(w, "trusted_proxies includes "+n.String()+", which is not a private address. Anyone in that range can forge their address; list only your own proxy.")
+		}
+	}
+	return w
 }
 
 func newPublicServerHTTP(port int) *http.Server {
@@ -179,14 +236,27 @@ func (l *pubListeners) apply(s PublicSettings) {
 	}
 
 	// HTTPS
-	if l.https != nil && (!s.HTTPSEnabled || l.https.port != s.HTTPSPort) {
+	sig := fmt.Sprintf("%d|%s|%s|%v", s.HTTPSPort, s.TLSCertFile, s.TLSKeyFile, s.HTTPSNames)
+	if l.https != nil && (!s.HTTPSEnabled || l.https.sig != sig) {
 		l.https.srv.Close()
 		l.https = nil
 		log.Printf("public API: HTTPS door closed")
 	}
 	if s.HTTPSEnabled && l.https == nil {
 		l.httpsErr = ""
-		cert, err := ensureCert(s.HTTPSNames)
+		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		var err error
+		if s.TLSCertFile != "" {
+			loader := &certLoader{certPath: s.TLSCertFile, keyPath: s.TLSKeyFile}
+			if _, err = loader.get(nil); err == nil {
+				tlsCfg.GetCertificate = loader.get
+			}
+		} else {
+			var cert tls.Certificate
+			if cert, err = ensureCert(s.HTTPSNames); err == nil {
+				tlsCfg.Certificates = []tls.Certificate{cert}
+			}
+		}
 		if err != nil {
 			l.httpsErr = "certificate: " + err.Error()
 			log.Printf("❌ public API certificate: %v", err)
@@ -195,8 +265,8 @@ func (l *pubListeners) apply(s PublicSettings) {
 			log.Printf("❌ public API HTTPS port %d: %v", s.HTTPSPort, err)
 		} else {
 			srv := newPublicServerHTTP(s.HTTPSPort)
-			srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-			l.https = &pubDoor{srv: srv, port: s.HTTPSPort}
+			srv.TLSConfig = tlsCfg
+			l.https = &pubDoor{srv: srv, port: s.HTTPSPort, sig: sig}
 			go srv.ServeTLS(ln, "", "")
 			log.Printf("🔒 public API (HTTPS) on :%d", s.HTTPSPort)
 		}

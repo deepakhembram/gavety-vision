@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -41,14 +42,30 @@ type PublicLimits struct {
 	WhenFull           string `json:"when_full"` // "reject" (default) or "drop_oldest"
 }
 
+// InternetLimits apply on top of PublicLimits to callers from outside the LAN. Defaults are strict
+// because home/office upload bandwidth is small and these callers are the least known.
+type InternetLimits struct {
+	MaxTotal  int `json:"max_viewers_total"`
+	MaxPerKey int `json:"max_viewers_per_key"`
+	MaxFPS    int `json:"mjpeg_max_fps"`
+}
+
 type PublicSettings struct {
-	HTTPEnabled     bool         `json:"http_enabled"`
-	HTTPPort        int          `json:"http_port"`
-	HTTPSEnabled    bool         `json:"https_enabled"`
-	HTTPSPort       int          `json:"https_port"`
-	HTTPSNames      []string     `json:"https_names"`      // extra names/IPs put in the self-signed certificate (the box's LAN IP, host name)
-	InternetEnabled bool         `json:"internet_enabled"` // let keys marked "any" in from outside the LAN, over HTTPS only
-	Limits          PublicLimits `json:"limits"`
+	HTTPEnabled     bool           `json:"http_enabled"`
+	HTTPPort        int            `json:"http_port"`
+	HTTPSEnabled    bool           `json:"https_enabled"`
+	HTTPSPort       int            `json:"https_port"`
+	HTTPSNames      []string       `json:"https_names"`      // extra names/IPs put in the self-signed certificate (the box's LAN IP, host name)
+	InternetEnabled bool           `json:"internet_enabled"` // let keys marked "any" in from outside the LAN, over HTTPS only
+	Limits          PublicLimits   `json:"limits"`
+	Internet        InternetLimits `json:"internet_limits"`
+	// Reverse proxy (Caddy, nginx, a tunnel) in front: only these addresses/ranges are believed when they
+	// send X-Forwarded-For / X-Forwarded-Proto. Empty = nobody is trusted (headers are ignored).
+	TrustedProxies []string `json:"trusted_proxies"`
+	// Your own certificate (for example from Let's Encrypt) for the HTTPS door, instead of the self-signed
+	// one. Paths are inside the container/host the core runs on. Renewed files are picked up automatically.
+	TLSCertFile string `json:"tls_cert_file"`
+	TLSKeyFile  string `json:"tls_key_file"`
 }
 
 const (
@@ -87,6 +104,15 @@ func (s PublicSettings) withDefaults() PublicSettings {
 	if l.MJPEGMaxFPS <= 0 {
 		l.MJPEGMaxFPS = 5
 	}
+	if s.Internet.MaxTotal <= 0 {
+		s.Internet.MaxTotal = 3
+	}
+	if s.Internet.MaxPerKey <= 0 {
+		s.Internet.MaxPerKey = 1
+	}
+	if s.Internet.MaxFPS <= 0 {
+		s.Internet.MaxFPS = 2
+	}
 	if l.WhenFull == "" {
 		l.WhenFull = "reject" // an unknown value is caught by validate(); at use time anything but "drop_oldest" rejects
 	}
@@ -112,6 +138,28 @@ func (s PublicSettings) validate() error {
 		if n == "" || len(n) > 253 || strings.ContainsAny(n, " /\\\"'") {
 			return fmt.Errorf("bad certificate name %q", n)
 		}
+	}
+	if _, err := parseNets(s.TrustedProxies); err != nil {
+		return fmt.Errorf("trusted_proxies: %v", err)
+	}
+	if len(s.TrustedProxies) > 50 {
+		return errors.New("too many trusted_proxies (max 50)")
+	}
+	if (s.TLSCertFile == "") != (s.TLSKeyFile == "") {
+		return errors.New("set both tls_cert_file and tls_key_file, or neither")
+	}
+	if s.TLSCertFile != "" {
+		if _, err := tls.LoadX509KeyPair(s.TLSCertFile, s.TLSKeyFile); err != nil {
+			return fmt.Errorf("certificate files cannot be used: %v", err)
+		}
+	}
+	for _, v := range []int{s.Internet.MaxTotal, s.Internet.MaxPerKey, s.Internet.MaxFPS} {
+		if v < 0 || v > 1000 {
+			return errors.New("an internet limit is out of range")
+		}
+	}
+	if s.Internet.MaxFPS > 30 {
+		return errors.New("internet mjpeg_max_fps cannot be above 30")
 	}
 	l := s.Limits
 	for _, v := range []int{l.MaxPerKey, l.MaxPerCamera, l.MaxTotal, l.MaxSessionMinutes, l.IdleTimeoutSeconds, l.SnapshotRatePerMin, l.MJPEGMaxFPS} {
@@ -141,6 +189,7 @@ type PublicKey struct {
 	CanLive     bool     `json:"can_live"`
 	From        string   `json:"from"`        // "lan" (default) or "any" (also from the internet, over HTTPS)
 	MaxViewers  int      `json:"max_viewers"` // 0 = use the global per-key limit
+	AllowedIPs  []string `json:"allowed_ips"` // empty = any address; else the key only works from these (the calling app's server)
 	ExpiresAt   int64    `json:"expires_at"`  // unix seconds, 0 = never
 	CreatedAt   int64    `json:"created_at"`
 	LastUsedAt  int64    `json:"last_used_at"`
@@ -228,6 +277,7 @@ type NewKeyRequest struct {
 	From          string   `json:"from"`
 	MaxViewers    int      `json:"max_viewers"`
 	ExpiresInDays int      `json:"expires_in_days"` // 0 = never
+	AllowedIPs    []string `json:"allowed_ips"`
 }
 
 func (r *NewKeyRequest) normalize() error {
@@ -251,6 +301,12 @@ func (r *NewKeyRequest) normalize() error {
 	}
 	if r.MaxViewers < 0 || r.MaxViewers > 1000 || r.ExpiresInDays < 0 || r.ExpiresInDays > 3650 {
 		return errors.New("max_viewers or expires_in_days is out of range")
+	}
+	if len(r.AllowedIPs) > 50 {
+		return errors.New("too many allowed_ips (max 50)")
+	}
+	if _, err := parseNets(r.AllowedIPs); err != nil {
+		return fmt.Errorf("allowed_ips: %v", err)
 	}
 	return nil
 }
@@ -279,7 +335,7 @@ func createPublicKey(req NewKeyRequest) (PublicKey, string, error) {
 		ID: id, Name: req.Name, Hash: hashSecret(secret), Prefix: keyPrefix + id,
 		AllCameras: req.AllCameras, Cameras: req.Cameras,
 		CanSnapshot: boolOr(req.CanSnapshot, true), CanLive: boolOr(req.CanLive, true),
-		From: req.From, MaxViewers: req.MaxViewers, CreatedAt: time.Now().Unix(),
+		From: req.From, MaxViewers: req.MaxViewers, AllowedIPs: req.AllowedIPs, CreatedAt: time.Now().Unix(),
 	}
 	if req.ExpiresInDays > 0 {
 		k.ExpiresAt = time.Now().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour).Unix()
@@ -302,6 +358,7 @@ type UpdateKeyRequest struct {
 	From          *string   `json:"from"`
 	MaxViewers    *int      `json:"max_viewers"`
 	ExpiresInDays *int      `json:"expires_in_days"` // 0 = never expires
+	AllowedIPs    *[]string `json:"allowed_ips"`
 }
 
 func updatePublicKey(id string, u UpdateKeyRequest) (PublicKey, error) {
@@ -354,6 +411,15 @@ func updatePublicKey(id string, u UpdateKeyRequest) (PublicKey, error) {
 				return PublicKey{}, errors.New("max_viewers is out of range")
 			}
 			k.MaxViewers = *u.MaxViewers
+		}
+		if u.AllowedIPs != nil {
+			if len(*u.AllowedIPs) > 50 {
+				return PublicKey{}, errors.New("too many allowed_ips (max 50)")
+			}
+			if _, err := parseNets(*u.AllowedIPs); err != nil {
+				return PublicKey{}, fmt.Errorf("allowed_ips: %v", err)
+			}
+			k.AllowedIPs = *u.AllowedIPs
 		}
 		if u.ExpiresInDays != nil {
 			if *u.ExpiresInDays < 0 || *u.ExpiresInDays > 3650 {

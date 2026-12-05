@@ -115,9 +115,31 @@ see looks the same as one that does not exist); callers outside the LAN need `in
 every use, denial, start and end of a stream goes to an audit log (`vision_public_audit.jsonl`); revoking or
 narrowing a key ends its open streams; the HTTPS certificate fingerprint is in the settings reply so an app can pin it.
 
-**Not in this step yet:** the internet door behind a reverse proxy / Gavety remote path, the keys + monitor page in
-the Vision UI, recordings and events, webhooks, WebRTC and RTSP. MJPEG frames come from the same frame source the
-Vision page uses for live snapshots, so their resolution and rate follow the camera's detect stream.
+### Reaching it from the internet (off by default)
+
+Three things must all be true for a caller outside your LAN, otherwise it gets 403:
+`"internet_enabled": true` in settings, the key has `"from": "any"`, and the call is over HTTPS.
+
+Two ways to give it HTTPS:
+
+1. **Direct:** forward a router port to the HTTPS door (5181). Browsers will complain about the self-signed certificate,
+   so either let the calling app pin the fingerprint (`cert_sha256` in the settings reply) or use your own certificate:
+   `"tls_cert_file": "/path/fullchain.pem", "tls_key_file": "/path/privkey.pem"` (for example Let's Encrypt files
+   mounted into the container). Renewed files are picked up without a restart.
+2. **Behind a reverse proxy** (Caddy, nginx, a tunnel): the proxy handles HTTPS and forwards to the HTTP door. List the
+   proxy in `"trusted_proxies": ["172.18.0.2"]`. Only connections from those addresses are believed when they send
+   `X-Forwarded-For` / `X-Forwarded-Proto`; the real caller is the first address from the right that is not a trusted proxy.
+   Without this a proxy on your LAN would make every internet caller look local. Do not list public ranges.
+
+Extra protection for internet callers: `internet_limits` (default 3 viewers in total, 1 per key, 2 frames per second),
+5 wrong keys (not 10) lock an address out, and turning `internet_enabled` off ends their open streams.
+A key can also be limited to the address of the app that uses it: `"allowed_ips": ["203.0.113.10", "10.0.0.0/24"]`
+(this checks who calls with the key; a stream link is single-use and may be played from anywhere the key's `from` allows).
+The settings reply has a `warnings` list for combinations that are allowed but probably a mistake.
+
+**Not done yet:** serving it through Gavety's own remote path on the Pi (not checked how that path copes with live video),
+the keys + monitor page in the Vision UI, recordings and events, webhooks, WebRTC and RTSP. MJPEG frames come from the same
+frame source the Vision page uses for live snapshots, so their resolution and rate follow the camera's detect stream.
 
 ## Rollback
 Restore `vision_manager.go.bak`, rebuild the agent, `docker rm -f gavety_vision_core`. State files are
