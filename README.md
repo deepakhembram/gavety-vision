@@ -193,6 +193,11 @@ or the machine's time zone - set `TZ` on the container.
 `attrs` on the same events), an AI tab inside the Gavety dashboard (the Pi/dashboard path needs the agent to forward the new commands:
 see the three handlers added to `agent_shim/vision_manager.go`), external apps asking questions over the public API.
 
+### Test a branch with "deploy from git" (or `docker compose`)
+The repo root has a `docker-compose.yml` that **builds `./core` from source** (the other compose files pull the published image
+from main, which does not have unmerged work). Deploy tools that look for a Dockerfile / compose file at the top of the repo find it.
+Open `http://<machine>:5170`. To let your GPU PC reach the public API set `PUBLIC_BIND=0.0.0.0` (and `UI_BIND=0.0.0.0` for the page).
+
 ## Rollback
 Restore `vision_manager.go.bak`, rebuild the agent, `docker rm -f gavety_vision_core`. State files are
 untouched by the Docker edition, so the old binary continues with the same cameras.
