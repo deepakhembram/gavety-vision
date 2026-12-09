@@ -27,9 +27,13 @@ services:
       GAVETY_UI_ADDR: 0.0.0.0:5170
       GAVETY_UI_PASSWORD: ${GAVETY_UI_PASSWORD:-}
       GAVETY_FRIGATE_URL: http://host.docker.internal:5150
-      GAVETY_STATE_DIR: ${DATA_DIR:-/srv/gavety}/state
-      GAVETY_HDD_ROOT: ${DATA_DIR:-/srv/gavety}/storage
+      GAVETY_STATE_DIR: /srv/gavety/state
+      GAVETY_HDD_ROOT: /srv/gavety/storage
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      # SAME path inside and outside: Frigate is started through the host's Docker daemon.
-      - ${DATA_DIR:-/srv/gavety}:${DATA_DIR:-/srv/gavety}
+      # Named volume only (deploy-from-git tools allow an app's own folders, not the host's Docker socket).
+      # This runs the AI side (events, questions, compute switch, public API). It does NOT start Frigate cameras:
+      # for that use compose/docker-compose.standalone.yml, which mounts the Docker socket.
+      - gavety_data:/srv/gavety
+
+volumes:
+  gavety_data:
