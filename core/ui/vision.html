@@ -130,7 +130,7 @@
     <div class="tab active" id="tab-live" onclick="switchTab('live')">Live View</div>
     <div class="tab" id="tab-recordings" onclick="switchTab('recordings')">Recordings</div>
     <div class="tab" id="tab-devices" onclick="switchTab('devices')">Devices</div>
-    <div class="tab" id="tab-ai" onclick="switchTab('ai')" style="display:none">AI</div>
+    <div class="tab" id="tab-ai" onclick="switchTab('ai')">AI</div>
     <div class="tab" id="tab-settings" onclick="switchTab('settings')">Settings</div>
   </div>
 
@@ -320,7 +320,7 @@
   //  - opened from the Gavety dashboard (window.opener): talks to the agent through postMessage
   //  - STANDALONE (served by the gavety-vision-core container on any PC): talks to the core over HTTP
   const STANDALONE = !window.opener;
-  if (STANDALONE) { currentDeviceID = 'standalone'; document.getElementById('tab-ai').style.display = ''; } // satisfies the "we know how to reach the device" guards below
+  if (STANDALONE) { currentDeviceID = 'standalone'; } // satisfies the "we know how to reach the device" guards below
 
   window.addEventListener('message', (e) => {
     if (e.origin !== VISION_ORIGIN) return;
@@ -339,6 +339,11 @@
       case 'VISION_SETTINGS_RES': renderSettings(msg.payload); break;
       case 'VISION_SETTINGS_SAVE_RES': handleSettingsSaveResult(msg.payload); break;
       case 'AI_COMPUTE_RES': aiRenderCompute(msg.payload); break;
+      case 'VISION_AI_COMPUTE_RES': aiRenderCompute(msg.payload); break;
+      case 'VISION_AI_COMPUTE_SAVE_RES': aiSaved(msg.payload); break;
+      case 'VISION_AI_TEST_RES': aiRenderTest(msg.payload); break;
+      case 'VISION_AI_ASK_RES': aiRenderAnswer(msg.payload); break;
+      case 'VISION_AI_EVENTS_RES': aiRenderEvents(msg.payload); break;
       case 'AI_COMPUTE_SAVE_RES': aiShow('ai-compute-msg', msg.payload.status === 'ok', msg.payload.message || ''); break;
       case 'AI_TEST_RES': aiRenderTest(msg.payload); break;
       case 'AI_ASK_RES': aiRenderAnswer(msg.payload); break;
@@ -350,6 +355,7 @@
   function sendCommand(command, extra) {
     if (STANDALONE) return standaloneCommand(command, extra || {});
     if (!window.opener) return;
+    if (command.startsWith('ai_')) command = 'vision_' + command; // the agent's names for the AI commands
     window.opener.postMessage({ _gavety_vision: true, command, ...extra }, VISION_ORIGIN);
   }
 
@@ -685,7 +691,7 @@
   }
 
 
-  // ─── AI tab (standalone only): local / remote switch + questions ─────
+  // ─── AI tab (standalone page and dashboard): local / remote switch + questions ─────
   let aiCompute = null;
   function aiShow(id, ok, text) {
     const el = document.getElementById(id);
@@ -729,7 +735,21 @@
     aiShow('ai-compute-msg', null, 'Testing the selected machine...');
     document.getElementById('ai-test-out').textContent = '';
     // test what is on screen: save first so the test uses these values
-    standaloneCall('ai_save_compute', { compute: aiForm() }).then(() => sendCommand('ai_test_compute', { compute: { mode: document.getElementById('ai-mode').value } }));
+    if (STANDALONE) {
+      standaloneCall('ai_save_compute', { compute: aiForm() }).then(() => sendCommand('ai_test_compute', { compute: { mode: document.getElementById('ai-mode').value } }));
+    } else {
+      aiTestAfterSave = true; // dashboard: wait for "saved", then test
+      sendCommand('ai_save_compute', { compute: aiForm() });
+    }
+  }
+  let aiTestAfterSave = false;
+  function aiSaved(p) {
+    const ok = p && p.status === 'ok';
+    if (aiTestAfterSave) {
+      aiTestAfterSave = false;
+      if (ok) { sendCommand('ai_test_compute', { compute: { mode: document.getElementById('ai-mode').value } }); return; }
+    }
+    aiShow('ai-compute-msg', ok, (p && p.message) || '');
   }
   function aiRenderTest(p) {
     const w = p.worker || {}, l = p.llm || {};
