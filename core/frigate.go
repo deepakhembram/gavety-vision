@@ -235,6 +235,9 @@ func testDeviceConnection(dev VisionDevice) error {
 	if _, perr := parseFFprobeResolution(string(out)); perr == nil {
 		return nil // a real video stream was found, regardless of ffprobe's exit code
 	}
+	if err != nil && (strings.Contains(string(out), "docker.sock") || strings.Contains(string(out), "Docker daemon")) {
+		return fmt.Errorf("this copy of Gavety Vision cannot start Frigate: it has no access to Docker (the Docker socket is not mounted, which deploy-from-git does not allow). Camera adding needs the standalone compose file; the AI features (events, questions, compute switch) work without it")
+	}
 	if err != nil {
 		return fmt.Errorf("could not connect: %v — %s", err, strings.TrimSpace(string(out)))
 	}
