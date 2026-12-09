@@ -130,6 +130,7 @@
     <div class="tab active" id="tab-live" onclick="switchTab('live')">Live View</div>
     <div class="tab" id="tab-recordings" onclick="switchTab('recordings')">Recordings</div>
     <div class="tab" id="tab-devices" onclick="switchTab('devices')">Devices</div>
+    <div class="tab" id="tab-ai" onclick="switchTab('ai')" style="display:none">AI</div>
     <div class="tab" id="tab-settings" onclick="switchTab('settings')">Settings</div>
   </div>
 
@@ -255,6 +256,39 @@
     </div>
   </div>
 
+  <!-- ─── AI: where it runs + ask questions ───────────────── -->
+  <div class="tab-panel" id="panel-ai">
+    <div class="panel">
+      <div class="panel-title">Ask a question</div>
+      <div class="field-hint" style="margin-bottom:10px;">For example: “how many loaded trucks exited today?”. The number always comes from the saved events, never from the model's memory.</div>
+      <div class="field-row"><input type="text" id="ai-q" placeholder="Ask about what the cameras saw..." onkeydown="if(event.key==='Enter')aiAsk()"></div>
+      <div class="btn-row"><button class="btn btn-primary" onclick="aiAsk()">Ask</button></div>
+      <div class="status-msg" id="ai-ask-msg"></div>
+      <div id="ai-answer" style="margin-top:12px;font-size:15px;"></div>
+      <pre id="ai-evidence" style="font-size:11.5px;color:var(--text3);white-space:pre-wrap;margin-top:8px;"></pre>
+    </div>
+    <div class="panel">
+      <div class="panel-title">Where the AI runs</div>
+      <div class="field-hint" style="margin-bottom:14px;">One switch. <b>Local</b> = on this machine. <b>Remote</b> = another PC or a rented GPU that is sent the pictures and the questions. Model names are just settings, so a bigger GPU later needs no update.</div>
+      <div class="field-row"><label class="field-label">Run on</label>
+        <select id="ai-mode"><option value="local">Local (this machine)</option><option value="remote">Remote (another PC / cloud GPU)</option></select></div>
+      <div id="ai-targets"></div>
+      <div class="field-row"><label class="field-label">Question model (name on the model server)</label>
+        <input type="text" id="ai-ask-model" placeholder="e.g. qwen3:4b  (a bigger name on a bigger GPU)"></div>
+      <div class="field-row"><label><input type="checkbox" id="ai-fallback"> If the remote machine is down, use the local one</label></div>
+      <div class="btn-row">
+        <button class="btn btn-primary" onclick="aiSave()">Save</button>
+        <button class="btn btn-secondary" onclick="aiTest()">Test connection</button>
+      </div>
+      <div class="status-msg" id="ai-compute-msg"></div>
+      <pre id="ai-test-out" style="font-size:11.5px;color:var(--text2);white-space:pre-wrap;margin-top:8px;"></pre>
+    </div>
+    <div class="panel">
+      <div class="panel-title">Latest events</div>
+      <div id="ai-events"><div class="empty-state">Nothing yet.</div></div>
+    </div>
+  </div>
+
   <!-- ─── SETTINGS ──────────────────────────────────────── -->
   <div class="tab-panel" id="panel-settings">
     <div class="panel">
@@ -286,7 +320,7 @@
   //  - opened from the Gavety dashboard (window.opener): talks to the agent through postMessage
   //  - STANDALONE (served by the gavety-vision-core container on any PC): talks to the core over HTTP
   const STANDALONE = !window.opener;
-  if (STANDALONE) currentDeviceID = 'standalone'; // satisfies the "we know how to reach the device" guards below
+  if (STANDALONE) { currentDeviceID = 'standalone'; document.getElementById('tab-ai').style.display = ''; } // satisfies the "we know how to reach the device" guards below
 
   window.addEventListener('message', (e) => {
     if (e.origin !== VISION_ORIGIN) return;
@@ -304,6 +338,11 @@
       case 'VISION_DELETE_RES': loadDevices(); break;
       case 'VISION_SETTINGS_RES': renderSettings(msg.payload); break;
       case 'VISION_SETTINGS_SAVE_RES': handleSettingsSaveResult(msg.payload); break;
+      case 'AI_COMPUTE_RES': aiRenderCompute(msg.payload); break;
+      case 'AI_COMPUTE_SAVE_RES': aiShow('ai-compute-msg', msg.payload.status === 'ok', msg.payload.message || ''); break;
+      case 'AI_TEST_RES': aiRenderTest(msg.payload); break;
+      case 'AI_ASK_RES': aiRenderAnswer(msg.payload); break;
+      case 'AI_EVENTS_RES': aiRenderEvents(msg.payload); break;
 	  case 'DEVICE_CONTEXT': currentDeviceID = msg.payload.device_id; currentLanIP = msg.payload.lan_ip || null; rebuildCameraGrid(lastDevices); break;
     }
   }
@@ -386,12 +425,13 @@
 
   // ─── Tabs ───────────────────────────────────────────────────
   function switchTab(name) {
-    ['live', 'recordings', 'devices', 'settings'].forEach(t => {
+    ['live', 'recordings', 'devices', 'ai', 'settings'].forEach(t => {
       document.getElementById('tab-' + t).classList.toggle('active', t === name);
       document.getElementById('panel-' + t).classList.toggle('active', t === name);
     });
     if (name === 'live') startLiveRefresh(); else stopLiveRefresh();
     if (name === 'recordings') populateCameraDropdown();
+    if (name === 'ai') aiLoad();
   }
 
   // ─── Live View — auto-refreshing snapshots via the existing
@@ -642,6 +682,86 @@
     setDeviceType('single');
     document.getElementById('btn-cancel').style.display = 'none';
     clearStatus();
+  }
+
+
+  // ─── AI tab (standalone only): local / remote switch + questions ─────
+  let aiCompute = null;
+  function aiShow(id, ok, text) {
+    const el = document.getElementById(id);
+    el.className = 'status-msg show ' + (ok === null ? 'pending' : ok ? 'ok' : 'error');
+    el.textContent = text;
+  }
+  function aiLoad() {
+    sendCommand('ai_get_compute');
+    sendCommand('ai_events');
+  }
+  function aiTargetHtml(name, label, t) {
+    t = t || {};
+    return `<div class="panel" style="background:var(--surface2);margin-bottom:12px;"><div class="panel-title" style="font-size:13px;">${label}</div>
+      <div class="field-row"><label class="field-label">Picture analysis (worker) address</label>
+        <input type="text" id="ai-${name}-worker" value="${escapeHtml(t.worker_url || '')}" placeholder="http://192.168.1.50:8800"></div>
+      <div class="field-row"><label class="field-label">Worker password (token)</label>
+        <input type="password" id="ai-${name}-token" placeholder="${t.token_set ? '(saved - leave empty to keep)' : ''}"></div>
+      <div class="field-row"><label class="field-label">Question model server address</label>
+        <input type="text" id="ai-${name}-llm" value="${escapeHtml(t.llm_url || '')}" placeholder="http://192.168.1.50:11434"></div>
+      <div class="field-row"><label class="field-label">Server type</label>
+        <select id="ai-${name}-api"><option value="ollama">Ollama</option><option value="openai">OpenAI-style (vLLM, llama.cpp, LM Studio)</option></select></div></div>`;
+  }
+  function aiRenderCompute(p) {
+    if (!p || p.status !== 'ok') { aiShow('ai-compute-msg', false, (p && p.message) || 'Could not read the AI settings.'); return; }
+    aiCompute = p.compute;
+    document.getElementById('ai-mode').value = aiCompute.mode;
+    document.getElementById('ai-targets').innerHTML = aiTargetHtml('local', 'Local machine', aiCompute.local) + aiTargetHtml('remote', 'Remote machine', aiCompute.remote);
+    document.getElementById('ai-local-api').value = aiCompute.local.llm_api;
+    document.getElementById('ai-remote-api').value = aiCompute.remote.llm_api;
+    document.getElementById('ai-ask-model').value = aiCompute.ask_model || '';
+    document.getElementById('ai-fallback').checked = !!aiCompute.fallback_to_local;
+  }
+  function aiForm() {
+    const t = n => ({ worker_url: document.getElementById(`ai-${n}-worker`).value.trim(), token: document.getElementById(`ai-${n}-token`).value,
+      llm_url: document.getElementById(`ai-${n}-llm`).value.trim(), llm_api: document.getElementById(`ai-${n}-api`).value });
+    return { mode: document.getElementById('ai-mode').value, local: t('local'), remote: t('remote'),
+      ask_model: document.getElementById('ai-ask-model').value.trim(), fallback_to_local: document.getElementById('ai-fallback').checked };
+  }
+  function aiSave() { aiShow('ai-compute-msg', null, 'Saving...'); sendCommand('ai_save_compute', { compute: aiForm() }); }
+  function aiTest() {
+    aiShow('ai-compute-msg', null, 'Testing the selected machine...');
+    document.getElementById('ai-test-out').textContent = '';
+    // test what is on screen: save first so the test uses these values
+    standaloneCall('ai_save_compute', { compute: aiForm() }).then(() => sendCommand('ai_test_compute', { compute: { mode: document.getElementById('ai-mode').value } }));
+  }
+  function aiRenderTest(p) {
+    const w = p.worker || {}, l = p.llm || {};
+    const lines = [
+      'Picture analysis (' + p.mode + '): ' + (w.ok ? 'OK, ' + w.ms + ' ms, engines: ' + (w.engines || []).join(', ') : 'NOT OK - ' + (w.error || '')),
+      'Question model (' + p.mode + '): ' + (l.ok ? 'OK, ' + l.ms + ' ms' + (l.warning ? ' - ' + l.warning : '') : 'NOT OK - ' + (l.error || ''))];
+    aiShow('ai-compute-msg', !!(w.ok && l.ok), (w.ok && l.ok) ? 'Both are reachable.' : 'Something is not reachable.');
+    document.getElementById('ai-test-out').textContent = lines.join('\n');
+  }
+  function aiAsk() {
+    const q = document.getElementById('ai-q').value.trim();
+    if (!q) return;
+    aiShow('ai-ask-msg', null, 'Thinking... (a small GPU can take a few seconds)');
+    document.getElementById('ai-answer').textContent = ''; document.getElementById('ai-evidence').textContent = '';
+    sendCommand('ai_ask', { question: q });
+  }
+  function aiRenderAnswer(p) {
+    if (!p || p.status !== 'ok') { aiShow('ai-ask-msg', false, (p && p.message) || 'No answer.'); return; }
+    const a = p.answer;
+    document.getElementById('ai-ask-msg').className = 'status-msg';
+    document.getElementById('ai-answer').textContent = a.answer;
+    document.getElementById('ai-evidence').textContent = (a.evidence ? 'Evidence: ' + a.evidence + '\n' : '') + 'model: ' + a.model + ' (' + a.mode + ')' + (a.query && !a.verified ? '  - the number was written by the app, not the model' : '');
+    sendCommand('ai_events');
+  }
+  function aiRenderEvents(p) {
+    const el = document.getElementById('ai-events');
+    const evs = (p && p.events) || [];
+    if (!evs.length) { el.innerHTML = '<div class="empty-state">Nothing yet.</div>'; return; }
+    el.innerHTML = evs.map(e => {
+      const at = Object.entries(e.attrs || {}).map(([k, v]) => k + '=' + v).join(' ');
+      return `<div style="font-size:12.5px;padding:4px 0;border-bottom:1px solid var(--border);">${escapeHtml(new Date(e.ts).toLocaleString())} &middot; <b>${escapeHtml(e.camera)}</b> &middot; ${escapeHtml(e.event)} ${escapeHtml(at)}</div>`;
+    }).join('');
   }
 
   // ─── Settings ───────────────────────────────────────────────

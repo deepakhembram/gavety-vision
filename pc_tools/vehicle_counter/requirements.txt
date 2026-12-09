@@ -1,0 +1,6 @@
+# install PyTorch FIRST (see GUIDE.md step 2), then:
+transformers>=4.45
+supervision==0.27.0.post2
+opencv-python
+numpy
+scipy

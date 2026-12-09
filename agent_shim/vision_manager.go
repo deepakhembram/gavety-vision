@@ -399,6 +399,9 @@ func handleVisionEventsProxy(w http.ResponseWriter, r *http.Request, user Gavety
 //	mux.HandleFunc("/api/vision-ai/events",       withLocalAuth(handleVisionAIEvents))
 //	mux.HandleFunc("/api/vision-ai/status",       withLocalAuth(handleVisionAIStatus))
 //	mux.HandleFunc("/vision-ai-snapshot/",        withLocalAuth(handleVisionAISnapshot))
+//	mux.HandleFunc("/api/vision-ai/ask",          withLocalAuth(handleVisionAIAsk))         // POST {"question": "..."}
+//	mux.HandleFunc("/api/vision-ai/compute",      withLocalAuth(handleVisionAICompute))     // GET / POST: the local-or-remote switch
+//	mux.HandleFunc("/api/vision-ai/compute/test", withLocalAuth(handleVisionAIComputeTest)) // POST
 
 func visionCoreForward(w http.ResponseWriter, r *http.Request, path string) {
 	if err := ensureVisionCore(); err != nil {
@@ -438,4 +441,58 @@ func handleVisionAISnapshot(w http.ResponseWriter, r *http.Request, user GavetyU
 		return
 	}
 	visionCoreForward(w, r, "/v1/ai/snapshot/"+name) // the core re-validates the name strictly
+}
+
+// visionCorePost forwards a small JSON body (the question, the compute settings) to the core.
+func visionCorePost(w http.ResponseWriter, r *http.Request, method, path string) {
+	if err := ensureVisionCore(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	var body io.Reader = strings.NewReader("")
+	if method == "POST" {
+		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
+		if err != nil {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		body = strings.NewReader(string(b))
+	}
+	req, _ := http.NewRequest(method, "http://"+visionCoreAddr+path, body)
+	req.Header.Set("Authorization", "Bearer "+visionCoreGetToken())
+	req.Header.Set("Content-Type", "application/json")
+	c := &http.Client{Timeout: 150 * time.Second} // a big model on a small GPU can take a while
+	resp, err := c.Do(req)
+	if err != nil {
+		http.Error(w, "Vision core unreachable", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.WriteHeader(resp.StatusCode)
+	io.Copy(w, resp.Body)
+}
+
+func handleVisionAIAsk(w http.ResponseWriter, r *http.Request, user GavetyUser) {
+	if r.Method != "POST" {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	visionCorePost(w, r, "POST", "/v1/ai/ask")
+}
+
+func handleVisionAICompute(w http.ResponseWriter, r *http.Request, user GavetyUser) {
+	if r.Method == "POST" {
+		visionCorePost(w, r, "POST", "/v1/ai/compute")
+		return
+	}
+	visionCorePost(w, r, "GET", "/v1/ai/compute")
+}
+
+func handleVisionAIComputeTest(w http.ResponseWriter, r *http.Request, user GavetyUser) {
+	if r.Method != "POST" {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	visionCorePost(w, r, "POST", "/v1/ai/compute/test")
 }

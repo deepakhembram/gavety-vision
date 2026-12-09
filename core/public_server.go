@@ -277,6 +277,12 @@ func (p *publicServer) authenticate(w http.ResponseWriter, r *http.Request, perm
 			jsonErr(w, http.StatusForbidden, "this key cannot take snapshots", nil)
 			return PublicKey{}, false
 		}
+	case "ingest":
+		if !k.CanIngest {
+			p.auditKey("denied", k, "", r, "no ingest permission")
+			jsonErr(w, http.StatusForbidden, "this key cannot send events", nil)
+			return PublicKey{}, false
+		}
 	case "live":
 		if !k.CanLive {
 			p.auditKey("denied", k, "", r, "no live permission")
@@ -801,6 +807,7 @@ func publicMux() http.Handler {
 	mux.HandleFunc("GET /public/v1/cameras/{id}/snapshot.jpg", p.handleSnapshot)
 	mux.HandleFunc("POST /public/v1/cameras/{id}/stream-token", p.handleStreamToken)
 	mux.HandleFunc("GET /public/v1/stream/mjpeg", p.handleMJPEG)
+	mux.HandleFunc("POST /public/v1/events", p.handleIngest)
 	mux.HandleFunc("GET /public/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	return withClient(securityHeaders(mux))
 }
@@ -813,4 +820,38 @@ func securityHeaders(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// handleIngest: another machine (your GPU PC) sends what it detected. Needs a key with can_ingest, and every
+// camera named in the request must be inside the key's camera list. The whole request is stored or none of it.
+func (p *publicServer) handleIngest(w http.ResponseWriter, r *http.Request) {
+	k, ok := p.authenticate(w, r, "ingest")
+	if !ok {
+		return
+	}
+	evs, err := readIngestBody(w, r)
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error(), nil)
+		return
+	}
+	for _, e := range evs {
+		if !k.allows(e.Camera) {
+			p.auditKey("denied", k, e.Camera, r, "camera not in this key's list (ingest)")
+			jsonErr(w, http.StatusForbidden, "this key cannot send events for camera "+e.Camera, nil)
+			return
+		}
+	}
+	ready, err := prepareIngest(evs, "ingest:"+k.Prefix, time.Now())
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error(), nil)
+		return
+	}
+	n, d, err := storeIngest(ready)
+	if err != nil {
+		jsonErr(w, http.StatusInternalServerError, "could not store the events", nil)
+		return
+	}
+	p.auditKey("ingest", k, "", r, fmt.Sprintf("%d stored, %d repeats", n, d))
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{"stored": n, "duplicates": d})
 }

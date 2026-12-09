@@ -187,6 +187,7 @@ type PublicKey struct {
 	Cameras     []string `json:"cameras"`
 	CanSnapshot bool     `json:"can_snapshot"`
 	CanLive     bool     `json:"can_live"`
+	CanIngest   bool     `json:"can_ingest"`  // may send events (counts, detections) from another machine; default off
 	From        string   `json:"from"`        // "lan" (default) or "any" (also from the internet, over HTTPS)
 	MaxViewers  int      `json:"max_viewers"` // 0 = use the global per-key limit
 	AllowedIPs  []string `json:"allowed_ips"` // empty = any address; else the key only works from these (the calling app's server)
@@ -274,6 +275,7 @@ type NewKeyRequest struct {
 	Cameras       []string `json:"cameras"`
 	CanSnapshot   *bool    `json:"can_snapshot"` // default true
 	CanLive       *bool    `json:"can_live"`     // default true
+	CanIngest     *bool    `json:"can_ingest"`   // default false
 	From          string   `json:"from"`
 	MaxViewers    int      `json:"max_viewers"`
 	ExpiresInDays int      `json:"expires_in_days"` // 0 = never
@@ -334,7 +336,7 @@ func createPublicKey(req NewKeyRequest) (PublicKey, string, error) {
 	k := PublicKey{
 		ID: id, Name: req.Name, Hash: hashSecret(secret), Prefix: keyPrefix + id,
 		AllCameras: req.AllCameras, Cameras: req.Cameras,
-		CanSnapshot: boolOr(req.CanSnapshot, true), CanLive: boolOr(req.CanLive, true),
+		CanSnapshot: boolOr(req.CanSnapshot, true), CanLive: boolOr(req.CanLive, true), CanIngest: boolOr(req.CanIngest, false),
 		From: req.From, MaxViewers: req.MaxViewers, AllowedIPs: req.AllowedIPs, CreatedAt: time.Now().Unix(),
 	}
 	if req.ExpiresInDays > 0 {
@@ -355,6 +357,7 @@ type UpdateKeyRequest struct {
 	Cameras       *[]string `json:"cameras"`
 	CanSnapshot   *bool     `json:"can_snapshot"`
 	CanLive       *bool     `json:"can_live"`
+	CanIngest     *bool     `json:"can_ingest"`
 	From          *string   `json:"from"`
 	MaxViewers    *int      `json:"max_viewers"`
 	ExpiresInDays *int      `json:"expires_in_days"` // 0 = never expires
@@ -399,6 +402,9 @@ func updatePublicKey(id string, u UpdateKeyRequest) (PublicKey, error) {
 		}
 		if u.CanLive != nil {
 			k.CanLive = *u.CanLive
+		}
+		if u.CanIngest != nil {
+			k.CanIngest = *u.CanIngest
 		}
 		if u.From != nil {
 			if *u.From != "lan" && *u.From != "any" {

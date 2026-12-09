@@ -342,6 +342,8 @@ type uiCmd struct {
 	DeviceID     string          `json:"device_id"`
 	VisionDevice json.RawMessage `json:"vision_device"`
 	Settings     json.RawMessage `json:"settings"`
+	Compute      json.RawMessage `json:"compute"`  // AI tab: the local / remote switch
+	Question     string          `json:"question"` // AI tab: "how many trucks exited today?"
 }
 
 var deviceIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -385,6 +387,20 @@ func (s *uiServer) cmd(w http.ResponseWriter, r *http.Request) {
 		payload["available_drives"] = uiDrives()
 	case "vision_save_settings":
 		typ, payload = "VISION_SETTINGS_SAVE_RES", s.call("POST", "/v1/settings", set)
+	case "ai_get_compute":
+		typ, payload = "AI_COMPUTE_RES", s.call("GET", "/v1/ai/compute", nil)
+	case "ai_save_compute":
+		var comp interface{}
+		json.Unmarshal(c.Compute, &comp)
+		typ, payload = "AI_COMPUTE_SAVE_RES", s.call("POST", "/v1/ai/compute", comp)
+	case "ai_test_compute":
+		var comp interface{}
+		json.Unmarshal(c.Compute, &comp)
+		typ, payload = "AI_TEST_RES", s.call("POST", "/v1/ai/compute/test", comp)
+	case "ai_ask":
+		typ, payload = "AI_ASK_RES", s.call("POST", "/v1/ai/ask", map[string]string{"question": c.Question})
+	case "ai_events":
+		typ, payload = "AI_EVENTS_RES", s.call("GET", "/v1/ai/events?limit=15", nil)
 	default:
 		http.Error(w, "unknown command", http.StatusBadRequest)
 		return

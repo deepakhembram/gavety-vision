@@ -85,6 +85,8 @@ type VAIConfig struct {
 	Tasks           []string                `json:"tasks"` // default worker engines to run
 	Rules           []VAIRule               `json:"rules"` // default rules
 	Cameras         map[string]VAICameraCfg `json:"cameras"`
+	Compute         *VAIComputeCfg          `json:"compute,omitempty"` // the local / remote switch (ai_compute.go)
+	Timezone        string                  `json:"timezone"`          // for "today" in questions, e.g. "Asia/Kolkata"; default: the machine's
 }
 
 func loadVAIConfig() (VAIConfig, error) {
@@ -396,6 +398,10 @@ type VisionAIEvent struct {
 	Model     string         `json:"model"`
 	LatencyMS int            `json:"latency_ms"`
 	Detected  []VAIDetection `json:"detections,omitempty"`
+	// Set for events that arrive from another machine (POST /v1/ai/ingest or /public/v1/events):
+	Attrs    map[string]string `json:"attrs,omitempty"`     // class, direction, gate, plate, load_state ... (what the questions filter on)
+	ClientID string            `json:"client_id,omitempty"` // sender's own id; a repeated one is ignored, so a retry never double-counts
+	Source   string            `json:"source,omitempty"`    // "ingest:<key prefix>" or "ingest:local"
 }
 
 // VisionAIOnEvent is called for every confirmed event (wire Telegram/siren here).
@@ -414,8 +420,10 @@ func vaiStoreEvent(ev VisionAIEvent, jpg []byte) error {
 	if err := os.MkdirAll(filepath.Join(dir, "snapshots"), 0755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "snapshots", ev.ID+".jpg"), jpg, 0644); err != nil {
-		return err
+	if len(jpg) > 0 {
+		if err := os.WriteFile(filepath.Join(dir, "snapshots", ev.ID+".jpg"), jpg, 0644); err != nil {
+			return err
+		}
 	}
 	line, _ := json.Marshal(ev)
 	f, err := os.OpenFile(filepath.Join(dir, "events-"+ev.TS.UTC().Format("2006-01-02")+".jsonl"),
@@ -491,6 +499,10 @@ var visionAI = &vaiManager{
 }
 
 func (m *vaiManager) setConfig(c VAIConfig) error {
+	c, err := applyCompute(c)
+	if err != nil {
+		return err
+	}
 	provs := map[string]VAIProvider{}
 	for _, pc := range c.Providers {
 		p, err := vaiBuildProvider(pc)

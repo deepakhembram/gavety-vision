@@ -1,0 +1,8 @@
+{
+  "engines": [
+    {"name": "vehicles", "type": "rtdetr", "model": "PekingU/rtdetr_r18vd", "conf": 0.3,
+     "labels": ["person", "bicycle", "car", "motorcycle", "bus", "truck"]},
+    {"name": "vlm", "type": "ollama", "model": "qwen3-vl:2b", "url": "http://127.0.0.1:11434",
+     "hazards": ["fire", "smoke", "person without helmet"]}
+  ]
+}

@@ -69,6 +69,11 @@ func newMux(token string) http.Handler {
 	mux.HandleFunc("POST /v1/settings", a(apiSaveSettings))
 	mux.HandleFunc("GET /v1/ai/events", a(apiAIEvents))
 	mux.HandleFunc("GET /v1/ai/status", a(apiAIStatus))
+	mux.HandleFunc("POST /v1/ai/ingest", a(apiAIIngest))
+	mux.HandleFunc("POST /v1/ai/ask", a(apiAIAsk))
+	mux.HandleFunc("GET /v1/ai/compute", a(apiAIComputeGet))
+	mux.HandleFunc("POST /v1/ai/compute", a(apiAIComputeSave))
+	mux.HandleFunc("POST /v1/ai/compute/test", a(apiAIComputeTest))
 	mux.HandleFunc("GET /v1/ai/snapshot/{file}", a(apiAISnapshot))
 	registerPublicAdmin(mux, a)
 	return mux

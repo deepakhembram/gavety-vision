@@ -150,6 +150,49 @@ The settings reply has a `warnings` list for combinations that are allowed but p
 the keys + monitor page in the Vision UI, recordings and events, webhooks, WebRTC and RTSP. MJPEG frames come from the same
 frame source the Vision page uses for live snapshots, so their resolution and rate follow the camera's detect stream.
 
+## AI compute: run it here, or on another PC — and ask questions
+
+### The one switch
+`vision_ai.json` (or **Vision page → AI tab**, standalone mode) has a `compute` block:
+```json
+"compute": {
+  "mode": "remote",                       // "local" or "remote" - the whole switch
+  "local":  {"worker_url": "http://127.0.0.1:8800",   "llm_url": "http://127.0.0.1:11434", "llm_api": "ollama"},
+  "remote": {"worker_url": "http://192.168.1.50:8800", "token": "<worker token>",
+             "llm_url": "http://192.168.1.50:11434", "llm_api": "ollama"},
+  "fallback_to_local": true,              // remote worker down -> use the local one
+  "ask_model": "qwen3:4b"                 // question model; a bigger name on a bigger GPU
+}
+```
+- **worker** = `worker/` (`python -m gavety_worker.server --config config.pc.example.json`): detectors + Qwen3-VL.
+  The app sends one still every few seconds (change-gated, as before) - never the whole video.
+- **llm** = an Ollama server (`llm_api: "ollama"`) or an OpenAI-style one such as vLLM / llama.cpp (`"openai"`).
+- Models are only names. `qwen3-vl:2b` (1.9 GB, fits a 4 GB GPU), `4b`, `8b`, `30b`, `32b` exist on Ollama (needs Ollama 0.12.7+).
+  I could not confirm an Ollama tag for Qwen3.8-27B; type whatever name `ollama list` (or your vLLM `/v1/models`) shows.
+- An explicit `"provider"` in the file or on a camera still wins over the switch.
+- Detector: `type: "rtdetr"` (Apache-2.0) replaces YOLO (Ultralytics is AGPL).
+
+### Sending events from another machine
+The PC that does the AI posts what it found to `POST /public/v1/events` with an API key that has **`can_ingest`**
+(off by default; the key's camera list applies). `{"events":[{"camera","event","ts","severity","conf","attrs":{"class","direction","gate","load_state","plate"},"snapshot_b64","client_id"}]}`.
+- Up to 50 events / 8 MB per request; **all or nothing** (one bad event rejects the request).
+- `client_id` makes a retry safe: a repeated id is ignored, also after a restart.
+- `severity` `warning`/`critical` raise the same alert hook as local detections.
+- `vehicle_count.py --post-to http://PI_IP:5180 --key gvk_... --camera-name cam1_ch1` does this, with a spool file so a network cut loses nothing.
+```
+ctl POST /v1/public/keys '{"name":"gpu-pc","all_cameras":true,"can_ingest":true}'
+```
+
+### Ask questions
+`POST /v1/ai/ask {"question":"how many loaded trucks exited today?"}` (loopback, bearer token; the UI and the agent shim use it).
+The model only chooses the filters of one fixed query; the app counts, and the answer must contain the app's number, else
+the app writes the sentence itself. Every answer has an evidence line. "Today" uses `timezone` in `vision_ai.json` (e.g. `"Asia/Kolkata"`)
+or the machine's time zone - set `TZ` on the container.
+
+**Not built yet:** number-plate reading and loaded/empty classification (they need your own pictures; they will be new
+`attrs` on the same events), an AI tab inside the Gavety dashboard (the Pi/dashboard path needs the agent to forward the new commands:
+see the three handlers added to `agent_shim/vision_manager.go`), external apps asking questions over the public API.
+
 ## Rollback
 Restore `vision_manager.go.bak`, rebuild the agent, `docker rm -f gavety_vision_core`. State files are
 untouched by the Docker edition, so the old binary continues with the same cameras.
@@ -178,7 +221,9 @@ Verified (in the build sandbox):
   (the only errors are third-party imports I could not download), and a deliberate break was caught.
 - Shim ↔ real core binary over HTTP (fake docker): same 2-message save→apply sequence, list without password,
   test-connection ok/error, settings with drives, delete.
-- Worker: 7 tests pass (mock engine, http + queue modes).
+- Worker: 10 tests pass (mock engine, http + queue modes, RT-DETR post-processing, Qwen3-VL thinking-off + old-Ollama retry).
+- AI compute / ingest / ask (this branch): Go tests incl. `-race`: time-zone-correct "today", aliases, injection and bad-input rejection, all-or-nothing + repeat-safe ingest (also after restart), key permission + camera scope, wrong model numbers replaced, Ollama **and** OpenAI wire formats against fake servers, tokens never returned. Smoke-tested on the real compiled binary with the Python client and a fake model server.
+  **NOT verified:** a real Qwen3-VL / Qwen3 / 27B model, RT-DETR on a real picture, real GPU speed, the new AI tab in a real browser (only its script syntax was checked).
 
 NOT verified (no Docker daemon / network / Pi here):
 - Actually running the containers; building the images (`docker build`), arm64 build on a Pi.

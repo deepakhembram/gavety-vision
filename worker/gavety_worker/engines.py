@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 from typing import Any
 
 
@@ -60,6 +61,7 @@ class MockEngine(Engine):
 
 class YoloEngine(Engine):
     """Ultralytics YOLO (.pt or .onnx). Runs on CUDA if available, else CPU.
+    NOTE: Ultralytics is AGPL-3.0 (commercial use needs their paid licence). For a product, use "rtdetr".
 
     labels: keep only these class names (None = keep all).
     rename: map model class names to the labels the agent's rules use,
@@ -97,6 +99,84 @@ class YoloEngine(Engine):
         return out
 
 
+def rtdetr_postprocess(logits, boxes, id2label: dict, keep_labels: set | None, conf: float) -> list[dict]:
+    """RT-DETR raw output -> detections. Pure numpy so it can be tested without a model.
+
+    logits: (queries, classes) raw scores; boxes: (queries, 4) as centre-x, centre-y, w, h, all 0..1.
+    Each query is ONE object, so we take its best class (no duplicate boxes, no NMS needed).
+    """
+    import numpy as np
+
+    logits, boxes = np.asarray(logits, dtype=np.float64), np.asarray(boxes, dtype=np.float64)
+    probs = 1.0 / (1.0 + np.exp(-logits))
+    cls = probs.argmax(axis=1)
+    score = probs[np.arange(len(cls)), cls]
+    out = []
+    for i in np.nonzero(score >= conf)[0]:
+        label = str(id2label.get(int(cls[i]), int(cls[i]))).lower()
+        if keep_labels is not None and label not in keep_labels:
+            continue
+        cx, cy, w, h = boxes[i]
+        box = [min(max(cx - w / 2, 0.0), 1.0), min(max(cy - h / 2, 0.0), 1.0),
+               min(max(cx + w / 2, 0.0), 1.0), min(max(cy + h / 2, 0.0), 1.0)]
+        out.append({"label": label, "conf": round(float(score[i]), 4), "box": [round(v, 4) for v in box]})
+    return out
+
+
+class RTDetrEngine(Engine):
+    """RT-DETR (Apache-2.0) through Hugging Face transformers. Use this instead of YOLO (AGPL).
+
+    model:   "PekingU/rtdetr_r18vd" (fastest), "PekingU/rtdetr_r50vd" (more accurate).
+    labels:  keep only these class names, e.g. ["person","car","truck","bus","motorcycle","bicycle"].
+    device:  "auto" (default) uses the GPU only if a real test run works on it, else the CPU.
+    half:    16-bit maths. Leave OFF on GTX 10-series cards (very slow FP16).
+    """
+
+    def __init__(self, name: str, model: str = "PekingU/rtdetr_r18vd", labels: list[str] | None = None,
+                 conf: float = 0.3, imgsz: int = 640, device: str = "auto", half: bool = False,
+                 rename: dict | None = None, **_: Any):
+        import torch
+        from transformers import AutoModelForObjectDetection
+
+        self.name, self.conf, self.imgsz, self.torch = name, conf, imgsz, torch
+        self.keep = {x.lower() for x in labels} if labels else None
+        self.rename = {k.lower(): v for k, v in (rename or {}).items()}
+        self.device = self._pick(device)
+        self.model = AutoModelForObjectDetection.from_pretrained(model).eval().to(self.device)
+        self.dtype = torch.float32
+        if half and self.device != "cpu":
+            self.model.half()
+            self.dtype = torch.float16
+        self.id2label = {int(k): v for k, v in self.model.config.id2label.items()}
+
+    def _pick(self, want: str) -> str:
+        torch = self.torch
+        if want == "cpu" or not torch.cuda.is_available():
+            return "cpu"
+        try:  # "available" is not enough: an old card with a new PyTorch build fails only when it computes
+            a = torch.randn(32, 32, device="cuda")
+            (a @ a).sum().item()
+            torch.nn.functional.conv2d(torch.randn(1, 3, 16, 16, device="cuda"), torch.randn(2, 3, 3, 3, device="cuda")).sum().item()
+            return "cuda"
+        except Exception:  # noqa: BLE001
+            return "cpu"
+
+    def analyze(self, image_bytes: bytes, meta: dict) -> list[dict]:
+        import numpy as np
+
+        torch = self.torch
+        img = _load_image(image_bytes).resize((self.imgsz, self.imgsz))
+        x = torch.from_numpy(np.asarray(img)).to(self.device).permute(2, 0, 1).unsqueeze(0).float().div(255).to(self.dtype)
+        with torch.inference_mode():
+            o = self.model(pixel_values=x)
+        dets = rtdetr_postprocess(o.logits[0].float().cpu().numpy(), o.pred_boxes[0].float().cpu().numpy(),
+                                  self.id2label, self.keep, self.conf)
+        for d in dets:
+            d["label"] = self.rename.get(d["label"], d["label"])
+            d["source"] = self.name
+        return dets
+
+
 class OllamaVLMEngine(Engine):
     """Asks a local vision-language model (via Ollama) a yes/no question per hazard.
 
@@ -104,9 +184,12 @@ class OllamaVLMEngine(Engine):
     Verdicts are NOT calibrated probabilities, and small models are often wrong -
     use this as a second opinion on frames a detector already flagged, not as the
     only trigger. Detections carry box=None.
+
+    model: any Ollama vision model. Qwen3-VL tags that exist: 2b (1.9 GB, fits a 4 GB GPU),
+    4b (3.3 GB), 8b (6.1 GB), 30b, 32b (21 GB). Needs Ollama 0.12.7 or newer.
     """
 
-    def __init__(self, name: str, model: str = "qwen2.5vl:3b", url: str = "http://127.0.0.1:11434",
+    def __init__(self, name: str, model: str = "qwen3-vl:2b", url: str = "http://127.0.0.1:11434",
                  hazards: list[str] | None = None, prompt: str | None = None, max_side: int = 512,
                  timeout: float = 90, keep_alive: str = "5m", **_: Any):
         self.name = name
@@ -136,6 +219,7 @@ class OllamaVLMEngine(Engine):
         payload = {
             "model": self.model,
             "stream": False,
+            "think": False,  # Qwen3-VL can "think" for a long time first; we want the JSON verdict only
             "format": "json",
             "keep_alive": self.keep_alive,
             "options": {"temperature": 0, "num_ctx": 2048},
@@ -143,8 +227,12 @@ class OllamaVLMEngine(Engine):
                           "images": [base64.b64encode(buf.getvalue()).decode()]}],
         }
         r = requests.post(self.url + "/api/chat", json=payload, timeout=self.timeout)
+        if r.status_code == 400 and "think" in r.text.lower():  # an Ollama that does not know "think"
+            payload.pop("think")
+            r = requests.post(self.url + "/api/chat", json=payload, timeout=self.timeout)
         r.raise_for_status()
-        verdict = json.loads(r.json()["message"]["content"])
+        text = re.sub(r"(?s)<think>.*?</think>", "", r.json()["message"]["content"]).strip()
+        verdict = json.loads(text)
         out = []
         for h in self.hazards:
             v = verdict.get(h, 0)
@@ -160,7 +248,7 @@ class OllamaVLMEngine(Engine):
         return out
 
 
-ENGINE_TYPES = {"mock": MockEngine, "yolo": YoloEngine, "ollama": OllamaVLMEngine}
+ENGINE_TYPES = {"mock": MockEngine, "yolo": YoloEngine, "rtdetr": RTDetrEngine, "ollama": OllamaVLMEngine}
 
 
 def build_engines(cfg: dict) -> dict[str, Engine]:
