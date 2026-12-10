@@ -20,6 +20,7 @@ package main
 // Frigate's own API is NOT exposed in general: /api/config contains the camera passwords.
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -250,7 +251,7 @@ func secureHeaders(next http.Handler) http.Handler {
 func (s *uiServer) page(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Write(visionPageHTML)
+	w.Write(standalonePage())
 }
 
 func (s *uiServer) state(w http.ResponseWriter, r *http.Request) {
@@ -436,4 +437,11 @@ func startUI(addr, apiToken string) (*http.Server, error) {
 		}
 	}()
 	return srv, nil
+}
+
+// standalonePage marks the page as served by the core itself. A tab opened by the Gavety dashboard has
+// window.opener set, which would make the page talk to the dashboard instead of to this core.
+func standalonePage() []byte {
+	const flag = "<head><script>window.GAVETY_STANDALONE=true;</script>"
+	return bytes.Replace(visionPageHTML, []byte("<head>"), []byte(flag), 1)
 }

@@ -319,7 +319,7 @@
   // Two ways to run this page:
   //  - opened from the Gavety dashboard (window.opener): talks to the agent through postMessage
   //  - STANDALONE (served by the gavety-vision-core container on any PC): talks to the core over HTTP
-  const STANDALONE = !window.opener;
+  const STANDALONE = window.GAVETY_STANDALONE === true || !window.opener; // the core's own page sets the flag: a tab opened by the dashboard still has an opener
   if (STANDALONE) { currentDeviceID = 'standalone'; } // satisfies the "we know how to reach the device" guards below
 
   window.addEventListener('message', (e) => {

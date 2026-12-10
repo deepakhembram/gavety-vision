@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -262,5 +263,14 @@ func TestPageUsesRelativeAddresses(t *testing.T) {
 		if strings.Contains(string(b), bad) {
 			t.Errorf("vision.html contains a root-absolute address %q; use a relative one", bad)
 		}
+	}
+}
+
+func TestPageIgnoresOpener(t *testing.T) {
+	if !bytes.Contains(standalonePage(), []byte("window.GAVETY_STANDALONE=true")) {
+		t.Fatal("served page does not mark itself standalone")
+	}
+	if !bytes.Contains(visionPageHTML, []byte("window.GAVETY_STANDALONE === true")) {
+		t.Fatal("page does not read the standalone flag")
 	}
 }
