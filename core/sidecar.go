@@ -20,9 +20,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
+
+// rtspCredsRe finds "rtsp://user:password@" so the password never reaches the screen or the log.
+var rtspCredsRe = regexp.MustCompile(`(rtsp://)[^/@\s]*@`)
+
+func hideCreds(s string) string { return rtspCredsRe.ReplaceAllString(s, "${1}***@") }
+
+// lastLines keeps the end of ffprobe's output: the reason is there, the banner is not worth showing.
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, " | ")
+}
 
 var (
 	frigateSidecar        bool             // GAVETY_FRIGATE_MODE=sidecar
@@ -77,16 +92,13 @@ func initSidecar() {
 func ffprobeRun(timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffprobeBin, args...)
+	cmd := exec.CommandContext(ctx, ffprobeBin, append([]string{"-hide_banner"}, args...)...)
 	cmd.WaitDelay = 2 * time.Second // never wait on a stuck pipe after the kill
 	start := time.Now()
-	out, err := cmd.CombinedOutput()
-	tail := strings.TrimSpace(string(out))
-	if len(tail) > 300 {
-		tail = tail[len(tail)-300:]
-	}
-	log.Printf("sidecar: ffprobe finished in %s (err=%v) %s", time.Since(start).Round(time.Millisecond), err, strings.ReplaceAll(tail, "\n", " | "))
-	return string(out), err
+	raw, err := cmd.CombinedOutput()
+	out := hideCreds(string(raw))
+	log.Printf("sidecar: ffprobe finished in %s (err=%v) %s", time.Since(start).Round(time.Millisecond), err, lastLines(out, 3))
+	return out, err
 }
 
 // sidecarDetectResolution is detectCameraResolution for sidecar mode: probe Frigate's restream.
@@ -114,9 +126,9 @@ func sidecarTestConnection(dev VisionDevice) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("could not connect: %v - %s", err, strings.TrimSpace(out))
+		return fmt.Errorf("could not connect: %v - %s", err, lastLines(out, 3))
 	}
-	return fmt.Errorf("connected, but no video stream found - check the port and stream path: %s", strings.TrimSpace(out))
+	return fmt.Errorf("connected, but no video stream found - check the port and stream path: %s", lastLines(out, 3))
 }
 
 func sidecarFrigateUp() bool {

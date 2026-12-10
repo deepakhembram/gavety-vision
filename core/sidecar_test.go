@@ -130,3 +130,17 @@ func TestSidecar_FrigateDown(t *testing.T) {
 		t.Fatalf("must explain that the Frigate service is not answering: %v", m)
 	}
 }
+
+func TestSidecar_ErrorHidesPasswordAndBanner(t *testing.T) {
+	srv, _, _ := sidecarSetup(t)
+	// a fake ffprobe that behaves like the real one on a wrong password: long banner, then the URL with the password
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "ffprobe")
+	os.WriteFile(fp, []byte("#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8; do echo \"  libavutil 58. 29.100 / 58. 29.100\"; done\necho \"rtsp://admin:SECRET123@192.168.29.164:554/x: Server returned 401 Unauthorized\"\nexit 1\n"), 0755)
+	ffprobeBin = fp
+	_, m := call(t, srv, "POST", "/v1/devices/test", `{"ip":"10.0.0.9","username":"admin","password":"SECRET123"}`, true)
+	msg, _ := m["message"].(string)
+	if m["status"] != "error" || strings.Contains(msg, "SECRET123") || len(msg) > 300 || !strings.Contains(msg, "401 Unauthorized") {
+		t.Fatalf("error must name the reason, and hide the password and stay short: %q", msg)
+	}
+}
