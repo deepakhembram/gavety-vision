@@ -250,3 +250,17 @@ func TestUIPasswordModeRateLimitAndForgery(t *testing.T) {
 		t.Errorf("forged cookie accepted: %d", resp.StatusCode)
 	}
 }
+
+// The page must work behind a path prefix (Gavety's /appproxy/<device>/<app>/), so it may not call
+// root-absolute addresses such as fetch('/ui/cmd').
+func TestPageUsesRelativeAddresses(t *testing.T) {
+	b, err := os.ReadFile("ui/vision.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"fetch('/", "fetch(\"/", "fetch(`/", "'/frigate", "`/frigate"} {
+		if strings.Contains(string(b), bad) {
+			t.Errorf("vision.html contains a root-absolute address %q; use a relative one", bad)
+		}
+	}
+}

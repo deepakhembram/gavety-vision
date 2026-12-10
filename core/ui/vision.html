@@ -360,8 +360,10 @@
   }
 
   // ─── Standalone transport (HTTP to the core) ────────────────
+  // All page requests below use RELATIVE addresses (no leading slash) so the page also works when it is opened
+  // under a path prefix, like Gavety's /appproxy/<device>/<app>/.
   async function standaloneCall(command, extra) {
-    const r = await fetch('/ui/cmd', {
+    const r = await fetch('ui/cmd', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'gavety' },
       body: JSON.stringify({ command, ...extra }),
@@ -389,7 +391,7 @@
   // Standalone is OPEN (no login) unless the container was started with GAVETY_UI_PASSWORD.
   async function standaloneInit() {
     let st = { open: false, authed: false };
-    try { st = await (await fetch('/ui/state', { credentials: 'same-origin' })).json(); } catch (e) {}
+    try { st = await (await fetch('ui/state', { credentials: 'same-origin' })).json(); } catch (e) {}
     const logout = document.getElementById('sa-logout');
     if (logout && !st.open) logout.style.display = 'inline-block';
     if (st.authed) { startPage(); return; }
@@ -406,7 +408,7 @@
     const msg = document.getElementById('sa-msg');
     msg.textContent = '';
     const body = { password: document.getElementById('sa-pass').value };
-    const r = await fetch('/ui/login', {
+    const r = await fetch('ui/login', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     if (r.status === 429) { msg.textContent = 'Too many attempts — wait a minute.'; return; }
@@ -421,7 +423,7 @@
   }
 
   async function standaloneLogout() {
-    await fetch('/ui/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'gavety' } });
+    await fetch('ui/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'gavety' } });
     location.reload();
   }
 
@@ -483,7 +485,7 @@
   }
 
    function snapshotURL(cameraID) {
-    if (STANDALONE) return `/frigate/api/${cameraID}/latest.jpg?t=${Date.now()}`;
+    if (STANDALONE) return `frigate/api/${cameraID}/latest.jpg?t=${Date.now()}`;
     if (currentLanIP) {
       // On the same network as the Pi — no tunnel needed, straight to
       // Frigate's own snapshot port directly.
@@ -828,7 +830,7 @@
   let selectedRecDate = null;
 
   function visionBaseURL() {
-    if (STANDALONE) return '/frigate';
+    if (STANDALONE) return 'frigate'; // relative: also works behind a path prefix (Gavety app proxy)
     if (currentLanIP) return `http://${currentLanIP}:8080/vision-events-proxy`;
     if (currentDeviceID) return `/appproxy/${currentDeviceID}/vision`;
     return null;
