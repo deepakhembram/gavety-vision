@@ -129,15 +129,33 @@ func parseFFprobeResolution(output string) (camDimensions, error) {
 }
 
 func detectAllResolutions(devices []VisionDevice) (map[string]camDimensions, error) {
+	cams := resolveCameras(devices)
+	type result struct {
+		name string
+		d    camDimensions
+		err  error
+	}
+	results := make([]result, len(cams))
+	var wg sync.WaitGroup // every channel is probed at the same time: one slow stream no longer adds up
+	for i, rc := range cams {
+		wg.Add(1)
+		go func(i int, rc resolvedCamera) {
+			defer wg.Done()
+			name := channelName(rc.Device, rc.Channel, true)
+			d, err := detectCameraResolution(name)
+			if err != nil {
+				err = fmt.Errorf("resolution detection failed for %s (%s channel %d): %v", name, rc.Device.Nickname, rc.Channel, err)
+			}
+			results[i] = result{name, d, err}
+		}(i, rc)
+	}
+	wg.Wait()
 	dims := make(map[string]camDimensions)
-	for _, rc := range resolveCameras(devices) {
-		subName := channelName(rc.Device, rc.Channel, true)
-		d, err := detectCameraResolution(subName)
-		if err != nil {
-			return nil, fmt.Errorf("resolution detection failed for %s (%s channel %d): %v",
-				subName, rc.Device.Nickname, rc.Channel, err)
+	for _, r := range results {
+		if r.err != nil {
+			return nil, r.err
 		}
-		dims[subName] = d
+		dims[r.name] = r.d
 	}
 	return dims, nil
 }
@@ -195,22 +213,28 @@ func applyVisionConfig() error {
 	if _, err := generateVisionConfig(devices, placeholder); err != nil {
 		return fmt.Errorf("pass 1 config generation failed: %v", err)
 	}
+	t0 := time.Now()
 	if err := ensureVisionContainerRunning(); err != nil {
 		return err
 	}
+	log.Printf("apply: first Frigate start took %s", time.Since(t0).Round(time.Second))
 
 	time.Sleep(applySettle)
 
+	t1 := time.Now()
 	realDims, err := detectAllResolutions(devices)
+	log.Printf("apply: checking picture sizes of %d stream(s) took %s (err=%v)", len(resolveCameras(devices)), time.Since(t1).Round(time.Second), err)
 	if err != nil {
 		return fmt.Errorf("resolution detection failed: %v — check camera credentials and connectivity", err)
 	}
 	if _, err := generateVisionConfig(devices, realDims); err != nil {
 		return fmt.Errorf("pass 2 config generation failed: %v", err)
 	}
+	t2 := time.Now()
 	if err := ensureVisionContainerRunning(); err != nil {
 		return err
 	}
+	log.Printf("apply: second Frigate start took %s", time.Since(t2).Round(time.Second))
 	log.Println("✅ Gavety Vision config applied with real, detected resolutions")
 	return nil
 }
