@@ -118,9 +118,10 @@ func sidecarDetectResolution(streamName string) (camDimensions, error) {
 // sidecarTestConnection is testDeviceConnection for sidecar mode.
 func sidecarTestConnection(dev VisionDevice) error {
 	log.Printf("sidecar: testing camera %s:%d", dev.IP, dev.Port)
-	out, err := ffprobeRun(40*time.Second,
-		"-timeout", "10000000", "-rtsp_transport", "tcp",
-		"-analyzeduration", "15000000", "-probesize", "10000000",
+	// Short probe on purpose: this runs behind proxies that give up after about 30 s.
+	out, err := ffprobeRun(20*time.Second,
+		"-timeout", "8000000", "-rtsp_transport", "tcp",
+		"-analyzeduration", "5000000", "-probesize", "2000000",
 		buildStreamURL(dev, 1, false))
 	if _, perr := parseFFprobeResolution(out); perr == nil {
 		return nil
