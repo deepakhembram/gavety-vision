@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -60,6 +61,10 @@ func initSidecar() {
 	frigateConfigOverride = os.Getenv("GAVETY_FRIGATE_CONFIG")
 	frigateMediaOverride = os.Getenv("GAVETY_FRIGATE_MEDIA")
 	frigateRTSP = env("GAVETY_FRIGATE_RTSP", frigateRTSP)
+	if _, err := exec.LookPath(ffprobeBin); err != nil {
+		log.Printf("sidecar: WARNING ffprobe not found (%v): camera tests will fail", err)
+	}
+	log.Printf("sidecar mode ON: frigate=%s rtsp=%s config=%s media=%s", frigateBaseURL, frigateRTSP, configFile(), visionStoragePath())
 	if p := configFile(); p != "" {
 		if _, err := os.Stat(p); err != nil {
 			os.MkdirAll(filepath.Dir(p), 0755)
@@ -72,7 +77,15 @@ func initSidecar() {
 func ffprobeRun(timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, ffprobeBin, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, ffprobeBin, args...)
+	cmd.WaitDelay = 2 * time.Second // never wait on a stuck pipe after the kill
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	tail := strings.TrimSpace(string(out))
+	if len(tail) > 300 {
+		tail = tail[len(tail)-300:]
+	}
+	log.Printf("sidecar: ffprobe finished in %s (err=%v) %s", time.Since(start).Round(time.Millisecond), err, strings.ReplaceAll(tail, "\n", " | "))
 	return string(out), err
 }
 
@@ -92,6 +105,7 @@ func sidecarDetectResolution(streamName string) (camDimensions, error) {
 
 // sidecarTestConnection is testDeviceConnection for sidecar mode.
 func sidecarTestConnection(dev VisionDevice) error {
+	log.Printf("sidecar: testing camera %s:%d", dev.IP, dev.Port)
 	out, err := ffprobeRun(40*time.Second,
 		"-timeout", "10000000", "-rtsp_transport", "tcp",
 		"-analyzeduration", "15000000", "-probesize", "10000000",
@@ -120,6 +134,7 @@ func sidecarFrigateUp() bool {
 func sidecarReloadFrigate() error {
 	os.MkdirAll(visionStoragePath(), 0755)
 	req, _ := http.NewRequest("POST", strings.TrimRight(frigateBaseURL, "/")+"/api/restart", nil)
+	log.Printf("sidecar: asking Frigate to restart (%s)", frigateBaseURL)
 	resp, err := sidecarHTTP.Do(req)
 	if err != nil {
 		// Not up yet (it may still be starting with the placeholder config): that is fine, it reads
