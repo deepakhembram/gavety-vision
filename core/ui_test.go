@@ -274,3 +274,28 @@ func TestPageIgnoresOpener(t *testing.T) {
 		t.Fatal("page does not read the standalone flag")
 	}
 }
+
+func TestApplyRunsInBackground(t *testing.T) {
+	var j applyJob
+	release := make(chan struct{})
+	if r := j.start(func() map[string]interface{} {
+		<-release
+		return map[string]interface{}{"status": "ok", "message": "ready"}
+	}); r["status"] != "running" {
+		t.Fatalf("start must return at once: %v", r)
+	}
+	if r := j.start(func() map[string]interface{} { t.Error("second run must not start"); return nil }); r["status"] != "running" {
+		t.Fatalf("second start: %v", r)
+	}
+	if r := j.status(); r["status"] != "running" {
+		t.Fatalf("status while running: %v", r)
+	}
+	close(release)
+	for i := 0; i < 200; i++ {
+		if r := j.status(); r["status"] == "ok" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("finished result never appeared")
+}

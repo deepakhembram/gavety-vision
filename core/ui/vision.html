@@ -380,12 +380,26 @@
       dispatchVision(res);
       // The dashboard path sends "saved" and then "applied"; do the same two steps here.
       if (command === 'vision_save_device' && res.payload && res.payload.status === 'ok') {
-        const applied = await standaloneCall('vision_apply', {});
-        if (applied) dispatchVision(applied);
+        await standaloneApply();
       }
     } catch (e) {
       dispatchVision({ type: 'VISION_TEST_RES', payload: { status: 'error', message: 'Cannot reach the Vision service.' } });
     }
+  }
+
+  // Applying can take minutes (Frigate restarts) but a request through Gavety's proxy is cut after 30 seconds,
+  // so start it in the background and ask for the result every few seconds.
+  async function standaloneApply() {
+    let res = await standaloneCall('vision_apply_start', {});
+    const until = Date.now() + 15 * 60 * 1000;
+    while (res && res.payload && res.payload.status === 'running' && Date.now() < until) {
+      await new Promise(r => setTimeout(r, 3000));
+      try { res = await standaloneCall('vision_apply_status', {}); } catch (e) { /* a dropped request: ask again */ }
+    }
+    if (res && res.payload && res.payload.status === 'running') {
+      res = { type: 'VISION_APPLY_RES', payload: { status: 'error', message: 'Still applying after 15 minutes. Check the Vision service log.' } };
+    }
+    if (res) dispatchVision(res);
   }
 
   // Standalone is OPEN (no login) unless the container was started with GAVETY_UI_PASSWORD.

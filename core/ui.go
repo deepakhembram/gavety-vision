@@ -68,6 +68,8 @@ type uiServer struct {
 	fails   map[string][]time.Time
 	frigate *httputil.ReverseProxy
 	frigURL *url.URL
+
+	applyJob applyJob
 }
 
 func newUIServer(apiToken string) (*uiServer, error) {
@@ -377,6 +379,10 @@ func (s *uiServer) cmd(w http.ResponseWriter, r *http.Request) {
 		typ, payload = "VISION_SAVE_RES", s.call("POST", "/v1/devices", dev)
 	case "vision_apply":
 		typ, payload = "VISION_APPLY_RES", s.call("POST", "/v1/apply", nil)
+	case "vision_apply_start": // applying can take minutes: start it and let the page ask again for the result
+		typ, payload = "VISION_APPLY_RES", s.applyJob.start(func() map[string]interface{} { return s.call("POST", "/v1/apply", nil) })
+	case "vision_apply_status":
+		typ, payload = "VISION_APPLY_RES", s.applyJob.status()
 	case "vision_delete_device":
 		if !deviceIDRe.MatchString(c.DeviceID) {
 			http.Error(w, "bad device id", http.StatusBadRequest)
@@ -444,4 +450,41 @@ func startUI(addr, apiToken string) (*http.Server, error) {
 func standalonePage() []byte {
 	const flag = "<head><script>window.GAVETY_STANDALONE=true;</script>"
 	return bytes.Replace(visionPageHTML, []byte("<head>"), []byte(flag), 1)
+}
+
+// applyJob runs "apply the camera config" in the background. Behind Gavety's proxy a request dies after
+// 30 seconds, but starting Frigate can take minutes, so the page starts the job and polls for the result.
+type applyJob struct {
+	mu      sync.Mutex
+	running bool
+	done    map[string]interface{} // result of the last finished run; nil until one finishes
+}
+
+func (j *applyJob) start(run func() map[string]interface{}) map[string]interface{} {
+	j.mu.Lock()
+	if j.running {
+		j.mu.Unlock()
+		return map[string]interface{}{"status": "running"}
+	}
+	j.running, j.done = true, nil
+	j.mu.Unlock()
+	go func() {
+		res := run()
+		j.mu.Lock()
+		j.running, j.done = false, res
+		j.mu.Unlock()
+	}()
+	return map[string]interface{}{"status": "running"}
+}
+
+func (j *applyJob) status() map[string]interface{} {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.running {
+		return map[string]interface{}{"status": "running"}
+	}
+	if j.done == nil {
+		return errBody("no apply has been started")
+	}
+	return j.done
 }
