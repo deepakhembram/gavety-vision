@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -171,6 +172,20 @@ func resolveCameras(devices []VisionDevice) []resolvedCamera {
 		}
 	}
 	return out
+}
+
+var patternPlaceholderRe = regexp.MustCompile(`\{[^}]*\}|[{}]`)
+
+// validateStreamPattern rejects a stream path pattern that uses anything but {n} (channel number) and
+// {sub} (0 = main, 1 = sub stream). A typo like "subtype={}sub" would otherwise go to the camera as is
+// and come back as a confusing "404 Not Found".
+func validateStreamPattern(p string) error {
+	for _, m := range patternPlaceholderRe.FindAllString(p, -1) {
+		if m != "{n}" && m != "{sub}" {
+			return fmt.Errorf("the stream path pattern contains %q: only {n} and {sub} are allowed. Clear the field to use the default (/cam/realmonitor?channel={n}&subtype={sub})", m)
+		}
+	}
+	return nil
 }
 
 // buildStreamURL builds one channel's RTSP URL, URL-encoding user/password so characters

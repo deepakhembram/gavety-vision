@@ -269,3 +269,23 @@ func TestStreamURLEncoding(t *testing.T) {
 		t.Fatal(u)
 	}
 }
+
+func TestStreamPatternValidation(t *testing.T) {
+	srv, _ := setup(t)
+	for _, bad := range []string{"/cam/realmonitor?channel={n}subtype={}sub", "/x?c={n}&s={subb}", "/x?c={n}&s={sub"} {
+		_, m := call(t, srv, "POST", "/v1/devices/test", `{"ip":"10.0.0.9","username":"a","password":"b","stream_path_pattern":"`+bad+`"}`, true)
+		if m["status"] != "error" || !strings.Contains(m["message"].(string), "only {n} and {sub}") {
+			t.Errorf("%q must be refused with a clear message: %v", bad, m)
+		}
+		_, m = call(t, srv, "POST", "/v1/devices", `{"nickname":"x","ip":"10.0.0.9","username":"a","password":"b","stream_path_pattern":"`+bad+`"}`, true)
+		if m["status"] != "error" {
+			t.Errorf("save with %q must be refused: %v", bad, m)
+		}
+	}
+	for _, good := range []string{"", "/cam/realmonitor?channel={n}&subtype={sub}", "/live/channel0"} {
+		_, m := call(t, srv, "POST", "/v1/devices/test", `{"ip":"10.0.0.9","username":"a","password":"b","stream_path_pattern":"`+good+`"}`, true)
+		if m["status"] != "ok" {
+			t.Errorf("%q must be accepted: %v", good, m)
+		}
+	}
+}

@@ -117,6 +117,10 @@ func apiTestDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Blank password on an existing device means "use the saved one" (so editing doesn't force retyping).
+	if err := validateStreamPattern(dev.StreamPathPattern); err != nil {
+		writeJSON(w, errBody(err.Error()))
+		return
+	}
 	if dev.Password == "" && dev.ID != "" {
 		if existing, err := loadVisionDevices(); err == nil {
 			for _, d := range existing {
@@ -144,6 +148,10 @@ func apiSaveDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if dev.Nickname == "" || dev.IP == "" {
 		writeJSON(w, errBody("nickname and IP address are required"))
+		return
+	}
+	if err := validateStreamPattern(dev.StreamPathPattern); err != nil {
+		writeJSON(w, errBody(err.Error()))
 		return
 	}
 	if dev.Port == 0 {
