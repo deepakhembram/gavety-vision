@@ -1,39 +1,62 @@
-# Gavety Vision, built from THIS repo's source (so a branch can be tested before it is merged or published).
-# Works with "docker compose up -d --build", and is what a deploy-from-git tool finds at the top of the repo.
-# Same app as compose/docker-compose.standalone.yml, but it BUILDS ./core instead of pulling the published image.
+# Gavety Vision, built from THIS repo's source, with Frigate as a SECOND SERVICE ("sidecar" mode).
+# No Docker socket and no host folders are used, so it can be deployed by tools that refuse them
+# (Gavety "Deploy from GitHub") and it works on any machine with Docker Compose.
 #
 #   Open  http://<this machine>:5170      (no login unless GAVETY_UI_PASSWORD is set)
-#   To let OTHER computers reach the page / the public API (your GPU PC posting events), set:
+#   To let OTHER computers reach the page / the public API on a plain Docker host, set:
 #       UI_BIND=0.0.0.0   PUBLIC_BIND=0.0.0.0
 #   Everything has a default; nothing is required.
+#
+# Not for this file: hardware video decoding / Coral / GPU for Frigate (they need device access,
+# which deploy-from-git refuses). Frigate runs on the CPU here, which is fine for recording; the AI
+# detection is done by your own PC, not by Frigate.
 services:
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:stable
+    restart: unless-stopped
+    shm_size: "256mb"
+    tmpfs:
+      - /tmp/cache
+    volumes:
+      - frigate_config:/config
+      - frigate_media:/media/frigate
+    # no published ports: only the Vision service below talks to it
+
   vision:
     build:
       context: ./core
+      target: sidecar
       args:
         VERSION: ${VERSION:-branch}
-    image: gavety-vision-core:local
+    image: gavety-vision-core:sidecar
     container_name: gavety_vision_core
     restart: unless-stopped
+    depends_on:
+      - frigate
     ports:
       - "${UI_BIND:-127.0.0.1}:${UI_PORT:-5170}:5170"
       - "${PUBLIC_BIND:-127.0.0.1}:5180:5180"      # public API (HTTP), off until you enable it with a key
       - "${PUBLIC_BIND:-127.0.0.1}:5181:5181"      # public API (HTTPS)
-    extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       TZ: ${TZ:-Asia/Kolkata}                       # "today" in questions follows this
       GAVETY_CORE_TOKEN: ${GAVETY_CORE_TOKEN:-change-me-internal-token-0123456789}
       GAVETY_CORE_ADDR: 127.0.0.1:5160
       GAVETY_UI_ADDR: 0.0.0.0:5170
       GAVETY_UI_PASSWORD: ${GAVETY_UI_PASSWORD:-}
-      GAVETY_FRIGATE_URL: http://host.docker.internal:5150
       GAVETY_STATE_DIR: /srv/gavety/state
       GAVETY_HDD_ROOT: /srv/gavety/storage
+      # sidecar mode: Frigate is the "frigate" service above
+      GAVETY_FRIGATE_MODE: sidecar
+      GAVETY_FRIGATE_URL: http://frigate:5000
+      GAVETY_FRIGATE_RTSP: frigate:8554
+      GAVETY_FRIGATE_CONFIG: /config/config.yml
+      GAVETY_FRIGATE_MEDIA: /media/frigate
     volumes:
-      # Named volume only (deploy-from-git tools allow an app's own folders, not the host's Docker socket).
-      # This runs the AI side (events, questions, compute switch, public API). It does NOT start Frigate cameras:
-      # for that use compose/docker-compose.standalone.yml, which mounts the Docker socket.
       - gavety_data:/srv/gavety
+      - frigate_config:/config
+      - frigate_media:/media/frigate
 
 volumes:
   gavety_data:
+  frigate_config:
+  frigate_media:

@@ -60,6 +60,15 @@ func startInstallJob() bool {
 
 func runInstall() {
 	install.set("running", "Downloading the Vision engine…", "")
+	if frigateSidecar { // Frigate is its own compose service; nothing to pull from here
+		install.set("running", "Starting the Vision engine…", "")
+		if err := startVisionForInstall(); err != nil {
+			install.set("error", "", err.Error())
+			return
+		}
+		install.set("done", "Gavety Vision is ready", "")
+		return
+	}
 	if err := pullWithProgress(visionFrigateImage, func(m string) { install.set("running", m, "") }); err != nil {
 		log.Printf("⚠️ Vision install: pull failed: %v", err)
 		install.set("error", "", "download failed: "+err.Error())

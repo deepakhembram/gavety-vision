@@ -193,10 +193,18 @@ or the machine's time zone - set `TZ` on the container.
 `attrs` on the same events), an AI tab inside the Gavety dashboard (the Pi/dashboard path needs the agent to forward the new commands:
 see the three handlers added to `agent_shim/vision_manager.go`), external apps asking questions over the public API.
 
-### Test a branch with "deploy from git" (or `docker compose`)
-The repo root has a `docker-compose.yml` that **builds `./core` from source** (the other compose files pull the published image
-from main, which does not have unmerged work). Deploy tools that look for a Dockerfile / compose file at the top of the repo find it.
-Open `http://<machine>:5170`. To let your GPU PC reach the public API set `PUBLIC_BIND=0.0.0.0` (and `UI_BIND=0.0.0.0` for the page).
+### Run it from the repo root: "deploy from git" or plain `docker compose` ("sidecar mode")
+The repo root `docker-compose.yml` **builds `./core` from source** and runs **Frigate as a second service**. It uses no Docker
+socket and no host folders, only named volumes, so tools that refuse those (Gavety "Deploy from GitHub") accept it, and so does any
+machine with Docker Compose. In this mode the core does not call `docker`: it writes Frigate's config to a shared volume
+(`GAVETY_FRIGATE_CONFIG`), restarts Frigate through Frigate's own API (`POST /api/restart`), and measures / tests camera pictures
+with `ffprobe` inside the core image (the Dockerfile's `sidecar` target; the default target is unchanged).
+Env switches: `GAVETY_FRIGATE_MODE=sidecar`, `GAVETY_FRIGATE_URL`, `GAVETY_FRIGATE_RTSP`, `GAVETY_FRIGATE_CONFIG`, `GAVETY_FRIGATE_MEDIA`.
+Open `http://<machine>:5170`. On a plain Docker host, set `PUBLIC_BIND=0.0.0.0` / `UI_BIND=0.0.0.0` so your GPU PC can reach it.
+Limits: Frigate runs on the CPU (no hardware decoding / Coral: they need device access, which deploy-from-git refuses), and
+Gavety's deployer publishes only the page port (5170), so the public API ports (5180/5181) are not reachable from other machines there.
+**Verified:** Go tests with a fake Frigate and a fake ffprobe (docker is a script that fails if called). **Not verified:** a real
+Frigate, real cameras, and Frigate's `/api/restart` on the real image.
 
 ## Rollback
 Restore `vision_manager.go.bak`, rebuild the agent, `docker rm -f gavety_vision_core`. State files are

@@ -44,8 +44,13 @@ var (
 	hddRoot  = "/mnt/gavety_storage"
 )
 
-func devicesFile() string  { return filepath.Join(stateDir, "vision_devices.json") }
-func configFile() string   { return filepath.Join(stateDir, "vision_config.yml") }
+func devicesFile() string { return filepath.Join(stateDir, "vision_devices.json") }
+func configFile() string {
+	if frigateConfigOverride != "" { // sidecar mode: a volume shared with the Frigate service
+		return frigateConfigOverride
+	}
+	return filepath.Join(stateDir, "vision_config.yml")
+}
 func settingsFile() string { return filepath.Join(stateDir, "vision_settings.json") }
 
 const (
@@ -135,6 +140,9 @@ func saveVisionSettings(s VisionSettings) error {
 }
 
 func visionStoragePath() string {
+	if frigateMediaOverride != "" { // sidecar mode: Frigate's media volume, mounted here too
+		return frigateMediaOverride
+	}
 	drive := loadVisionSettings().StorageDrive
 	if drive == "" {
 		if drives := listAvailableDrives(); len(drives) > 0 {

@@ -87,6 +87,9 @@ func generateVisionConfig(devices []VisionDevice, detectDims map[string]camDimen
 }
 
 func detectCameraResolution(streamName string) (camDimensions, error) {
+	if frigateSidecar {
+		return sidecarDetectResolution(streamName)
+	}
 	out, err := docker("exec", goRTCContainerName,
 		"ffprobe",
 		"-rtsp_transport", "tcp",
@@ -140,6 +143,9 @@ func detectAllResolutions(devices []VisionDevice) (map[string]camDimensions, err
 }
 
 func ensureVisionContainerRunning() error {
+	if frigateSidecar {
+		return sidecarReloadFrigate()
+	}
 	storagePath := visionStoragePath()
 	os.MkdirAll(storagePath, 0755)
 
@@ -222,6 +228,9 @@ func startVisionForInstall() error {
 
 // testDeviceConnection validates a device BEFORE it is saved, using Frigate's own ffprobe.
 func testDeviceConnection(dev VisionDevice) error {
+	if frigateSidecar {
+		return sidecarTestConnection(dev)
+	}
 	out, err := docker("run", "--rm",
 		"--entrypoint", "ffprobe",
 		visionFrigateImage,

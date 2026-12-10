@@ -31,6 +31,7 @@ func main() {
 	hddRoot = env("GAVETY_HDD_ROOT", hddRoot)
 	visionFrigateImage = env("GAVETY_FRIGATE_IMAGE", visionFrigateImage)
 	frigateBaseURL = env("GAVETY_FRIGATE_URL", frigateBaseURL)
+	initSidecar()
 
 	addr := env("GAVETY_CORE_ADDR", "127.0.0.1:5160")
 	if host, _, err := net.SplitHostPort(addr); err != nil || !(host == "127.0.0.1" || host == "localhost" || host == "::1") {

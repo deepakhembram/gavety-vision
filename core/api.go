@@ -80,7 +80,14 @@ func newMux(token string) http.Handler {
 }
 
 func apiInfo(w http.ResponseWriter, r *http.Request) {
-	out, _ := docker("ps", "--filter", "name=^"+goRTCContainerName+"$", "--format", "{{.Status}}").Output()
+	var out []byte
+	if frigateSidecar {
+		if sidecarFrigateUp() {
+			out = []byte("running (sidecar service)")
+		}
+	} else {
+		out, _ = docker("ps", "--filter", "name=^"+goRTCContainerName+"$", "--format", "{{.Status}}").Output()
+	}
 	devs, _ := loadVisionDevices()
 	writeJSON(w, map[string]interface{}{
 		"status": "ok", "version": version, "devices": len(devs),
